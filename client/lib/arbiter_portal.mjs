@@ -199,7 +199,7 @@ async function fetchLatestOwnerArbiterList(relayClient, verifyEvent = null) {
     if (parsed) valid.push(parsed);
   }
   valid.sort((a, b) => b.createdAt - a.createdAt);
-  return valid[0]?.arbiters || [];
+  return { found: valid.length > 0, arbiters: valid[0]?.arbiters || [] };
 }
 
 export async function approveArbiterApplication({
@@ -208,15 +208,19 @@ export async function approveArbiterApplication({
   ownerSigner,
   relayClient,
   activePubkeys = [],
-  verifyEvent = null
+  verifyEvent = null,
+  allowEmptyBootstrap = false
 }) {
   if (!ownerSigner || String(ownerSigner.pubkey || "").toLowerCase() !== OWNER_PUBKEY) {
     throw new Error("NOT_BOOTSTRAP_OWNER");
   }
   const applicant = String(applicantPubHex || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(applicant)) throw new Error("BAD_APPLICANT_PUBKEY");
-  const liveList = await fetchLatestOwnerArbiterList(relayClient, verifyEvent);
-  const mergedBase = liveList ? [...liveList, ...activePubkeys] : [...activePubkeys];
+  const snap = await fetchLatestOwnerArbiterList(relayClient, verifyEvent);
+  if (snap && !snap.found && !activePubkeys.length && !allowEmptyBootstrap) {
+    throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
+  }
+  const mergedBase = [...(snap ? snap.arbiters : []), ...activePubkeys];
   const next = uniquePubkeys([...mergedBase, applicant]);
   const award = await signAndPublish(ownerSigner, relayClient, buildArbiterVouchAwardTemplate({ applicantPubHex: applicant, profileEventId }));
   const list = await signAndPublish(ownerSigner, relayClient, buildActiveArbiterListTemplate({ pubkeys: next }));
@@ -234,9 +238,9 @@ export async function revokeArbiter({
     throw new Error("NOT_BOOTSTRAP_OWNER");
   }
   const applicant = String(applicantPubHex || "").toLowerCase();
-  const liveList = await fetchLatestOwnerArbiterList(relayClient, verifyEvent);
-  const mergedBase = uniquePubkeys([...(liveList || []), ...activePubkeys]);
-  if (!mergedBase.length) throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
+  const snap = await fetchLatestOwnerArbiterList(relayClient, verifyEvent);
+  const mergedBase = uniquePubkeys([...(snap ? snap.arbiters : []), ...activePubkeys]);
+  if ((snap && !snap.found && !activePubkeys.length) || !mergedBase.length) throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
   const next = mergedBase.filter((p) => p !== applicant);
   const list = await signAndPublish(ownerSigner, relayClient, buildActiveArbiterListTemplate({ pubkeys: next }));
   return { listEvent: list.event, activePubkeys: next, relaysSent: list.relaysSent };
@@ -464,8 +468,8 @@ async function loadOwnerData(ctx) {
     }
     portalState.ownerApps = incoming;
     portalState.ownerLoaded = true;
-    portalState.ownerListVerified = true;
-    portalState.ownerError = "";
+    portalState.ownerListVerified = parsedLists.length > 0;
+    portalState.ownerError = parsedLists.length > 0 ? "" : "No kind:30008 list on relays";
   } catch (err) {
     portalState.ownerLoaded = false;
     portalState.ownerListVerified = false;
@@ -556,11 +560,11 @@ function ownerPanel(ctx) {
       const msgInp = el("input", { type: "text", maxlength: "240", placeholder: "Update notice or critical bug warning..." });
       const haltChk = el("input", { type: "checkbox" });
       return el("div", { class: "portal-app" },
-        el("strong", { text: "Client Version Policy & Trade Safety Gate" }),
+        el("strong", { text: "Version Policy Gate" }),
         field("Latest Version", latestInp),
-        field("Minimum Allowed Version (blocks older apps from starting new trades)", minInp),
+        field("Min Allowed Version", minInp),
         field("Banner Message", msgInp),
-        el("label", { class: "fld" }, haltChk, el("span", { text: "Emergency pause all new trades across clients" })),
+        el("label", { class: "fld" }, haltChk, el("span", { text: "Pause new trades" })),
         el("button", {
           class: "btn-primary small",
           type: "button",

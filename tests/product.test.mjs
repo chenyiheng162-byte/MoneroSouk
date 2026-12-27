@@ -5515,6 +5515,25 @@ test("59: v0.3.0-beta.3 owner-signed version gate, hidden locked Easter eggs, #g
   });
   assert.equal(upToDateRes.mustUpdate, false);
 
+  // Expired NIP-40 policy and >90d stale policy fail open cleanly
+  const nowPol = Math.floor(Date.now() / 1000);
+  const expiredTpl = buildVersionPolicyTemplate({
+    latestVersion: "0.3.0-beta.9",
+    minAllowedVersion: "0.3.0-beta.9",
+    haltNewTrades: true,
+    expiresAt: nowPol - 10
+  });
+  const expiredEv = await signNostrEvent({ event: { ...expiredTpl, created_at: nowPol - 60 }, skHex: fakeOwnerSk, signer });
+  const staleEv = await signNostrEvent({ event: { ...policyTpl, created_at: nowPol - 95 * 86400 }, skHex: fakeOwnerSk, signer });
+  const expCheck = await evaluateVerifiedVersionPolicy({
+    events: [expiredEv, staleEv],
+    currentVersion: "0.3.0-beta.3",
+    ownerPubkey: fakeOwnerPub,
+    verifyEvent: verifyEv,
+    nowSec: nowPol
+  });
+  assert.equal(expCheck.active, false, "expired and >90d stale version policies ignored");
+
   // 2. NIP-69 offers carry protocolVersion: 2 while legacy beta.1 offers parse as protocolVersion: 1
   const v2Tpl = buildNip69OrderTemplate({
     offerId: "ORD-THB-V2",
@@ -5558,7 +5577,7 @@ test("59: v0.3.0-beta.3 owner-signed version gate, hidden locked Easter eggs, #g
 test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed proposal & commitment proof, portal list guard, sentinel LRU, cross-node as_json, dual dispute proof, CANCEL_REFUND lock, Gradle SHA-256 & Android intent token)", async () => {
   const os = await import("node:os");
   const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
-  const { getRailTimingPolicy, MAINNET_FEE_ADDRESS, PROTOCOL_FEE_ADDRESS, anyTradeContractDigestHex } = await import("../client/lib/protocol.mjs");
+  const { getRailTimingPolicy, activateTwoStagePaymentWindow, computeDualDepositEscrow, MAINNET_FEE_ADDRESS, PROTOCOL_FEE_ADDRESS, anyTradeContractDigestHex } = await import("../client/lib/protocol.mjs");
   const {
     requiresNamedPaymentBucket,
     createPaymentBucket,
@@ -5570,6 +5589,7 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
     verifyContractProposal,
     completeAndRunLiveDkg,
     runRelease,
+    signArbiterRuling,
     wrapGiftPacket
   } = await import("../client/lib/arbiter_desk.mjs");
   const { approveArbiterApplication, revokeArbiter } = await import("../client/lib/arbiter_portal.mjs");
@@ -5590,13 +5610,25 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   assert.equal(requiresNamedPaymentBucket("Cash in Person"), false);
   assert.equal(getRailTimingPolicy("Cash in Person").isReversible, false);
   assert.equal(getRailTimingPolicy("Cash by Mail (Tracked)").clawbackHoldSec, 0);
-  for (const tricky of ["SEPA Instant ATM", "Wise USDT", "CUSTOM: INSTANT PUSH", "CUSTOM: Cash in Person", "Unknown Fintech", ""]) {
+  for (const tricky of ["SEPA Instant ATM", "Wise USDT", "CUSTOM: INSTANT PUSH", "CUSTOM: Cash in Person", "CUSTOM: USDT", "CA\u017fH IN PERSON", "CA\u0131H", "Unknown Fintech", ""]) {
     assert.equal(requiresNamedPaymentBucket(tricky), true, `${tricky} must require named bucket`);
     const pol = getRailTimingPolicy(tricky);
     assert.equal(pol.isReversible, true, `${tricky} must be reversible`);
     assert.equal(pol.requiresNameMatch, true, `${tricky} must require name match`);
     assert.equal(pol.clawbackHoldSec, 4 * 86400, `${tricky} must enforce 4-day hold`);
   }
+
+  // Mid-trade deposit confirm on a custom rail named "USDT" must NOT flip reversible 4-day hold to 0-hold
+  const customUsdtTrade = {
+    state: "AWAITING_ONCHAIN_DEPOSIT",
+    isCustomRail: true,
+    rail: { id: "USDT", name: "USDT" },
+    railTimingPolicy: getRailTimingPolicy("CUSTOM: USDT")
+  };
+  activateTwoStagePaymentWindow(customUsdtTrade, Math.floor(Date.now() / 1000), customUsdtTrade.rail.name);
+  assert.equal(customUsdtTrade.railTimingPolicy.isReversible, true, "custom USDT keeps reversible policy at deposit confirm");
+  assert.equal(customUsdtTrade.railTimingPolicy.requiresNameMatch, true, "custom USDT keeps name-match guard at deposit confirm");
+  assert.equal(customUsdtTrade.railTimingPolicy.clawbackHoldSec, 4 * 86400, "custom USDT keeps 4-day hold at deposit confirm");
 
   // 2) Signed proposal covers railName/fiatAmount/commitWindow/bucket & verifies holder commitment hash
   const buyerSk = "81".repeat(32), sellerSk = "82".repeat(32), arbSk = "83".repeat(32);
@@ -5661,6 +5693,14 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
     activePubkeys: []
   });
   assert.deepEqual(appRes.activePubkeys.sort(), [existingArb, newArb].sort());
+  await assert.rejects(
+    () => approveArbiterApplication({
+      applicantPubHex: newArb, ownerSigner: fakeOwnerSigner,
+      relayClient: { queryOnce: async () => [], publish: async () => ({ relaysSent: 1, relaysTotal: 1 }) },
+      activePubkeys: []
+    }),
+    /ARBITER_LIST_SNAPSHOT_EMPTY/
+  );
   await assert.rejects(
     () => revokeArbiter({
       applicantPubHex: newArb, ownerSigner: fakeOwnerSigner,
@@ -5732,6 +5772,85 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   };
   await assert.rejects(() => runRelease({ activeTrade: baseCancelTrade, signer, transport: stubTransport, mode: "CANCEL_REFUND" }), /CANCEL_REFUND_WINDOW_ACTIVE/);
   await assert.rejects(() => runRelease({ activeTrade: { ...baseCancelTrade, state: "FIAT_MARKED_SENT", cancelLocked: true }, signer, transport: stubTransport, mode: "CANCEL_REFUND" }), /CANCEL_LOCKED_AFTER_FIAT_SENT/);
+
+  // Single-party receipt carrying genuine signed arbiterRuling + dual-signed contract counts dispute, while forged arbiter/replay fails
+  const mockInBuf = new Uint8Array(4 + 4 + 16 * 72 + 4 + 32 + 32 + 8);
+  const mdv = new DataView(mockInBuf.buffer);
+  mdv.setUint32(0, 1, true);
+  mdv.setUint32(4, 16, true);
+  for (let m = 0; m < 16; m++) {
+    mdv.setBigUint64(8 + m * 72, BigInt(1000 + m), true);
+    mockInBuf.fill(0x20 + m, 16 + m * 72, 80 + m * 72);
+  }
+  mdv.setUint32(8 + 16 * 72, 3, true);
+  mdv.setBigUint64(mockInBuf.length - 8, 240000000000n, true);
+  const mockInputsHex = Buffer.from(mockInBuf).toString("hex");
+  const esc60 = computeDualDepositEscrow({
+    principalPiconero: BigInt(half.contract.amountAtomic),
+    depositBps: half.contract.depositBps,
+    isTier0: half.contract.isTier0,
+    buyerPayoutAddress: half.contract.buyerPayoutAddress,
+    sellerRefundAddress: half.contract.sellerRefundAddress
+  });
+  const validRuling = await signArbiterRuling({
+    tradeId: half.contract.tradeId,
+    contractDigestHex: half.digestHex,
+    winnerRole: 1,
+    plan: esc60.plans.disputeBuyerWins,
+    groupPubHex: fakeSpendPub,
+    depositAddress: validAddr,
+    ovkHex: "ab".repeat(32),
+    depositInputsHex: mockInputsHex,
+    arbiterNostrPub: half.contract.arbiterNostrPub,
+    skHex: arbSk,
+    signer
+  });
+  const txidRul = "67".repeat(32);
+  const halfSigs = { buyer: await signOf(buyerSk)(half.digestHex), seller: half.packet.signatures.seller };
+  const proofsRul = new Map([[txidRul, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: now60 - 600 }]]);
+  const rForgedRuling = await signNostrEvent({
+    event: {
+      ...buildSignedTradeReceiptTemplate({
+        contractDigestHex: half.digestHex,
+        contractSignatures: halfSigs,
+        buyerNostrPub: buyerPub,
+        sellerNostrPub: sellerPub,
+        principalAtomic: half.contract.amountAtomic,
+        settlementTxid: txidRul,
+        disputed: true,
+        contract: half.contract,
+        arbiterRuling: { ...validRuling, rulingSignature: "11".repeat(64) }
+      }),
+      created_at: now60 - 450
+    },
+    skHex: buyerSk,
+    signer
+  });
+  const repForged = await evaluateFeeAnchoredReputation({ pubkey: sellerPub, receiptEvents: [rForgedRuling], confirmedFeeProofs: proofsRul, verifyEvent: verifyEv, signer, nowSec: now60 });
+  assert.equal(repForged.disputes, 0, "forged arbiter ruling signature ignored");
+
+  const txidRulOk = "68".repeat(32);
+  const proofsRulOk = new Map([[txidRulOk, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: now60 - 600 }]]);
+  const rRealRuling = await signNostrEvent({
+    event: {
+      ...buildSignedTradeReceiptTemplate({
+        contractDigestHex: half.digestHex,
+        contractSignatures: halfSigs,
+        buyerNostrPub: buyerPub,
+        sellerNostrPub: sellerPub,
+        principalAtomic: half.contract.amountAtomic,
+        settlementTxid: txidRulOk,
+        disputed: true,
+        contract: half.contract,
+        arbiterRuling: validRuling
+      }),
+      created_at: now60 - 440
+    },
+    skHex: buyerSk,
+    signer
+  });
+  const repRulingOk = await evaluateFeeAnchoredReputation({ pubkey: sellerPub, receiptEvents: [rRealRuling], confirmedFeeProofs: proofsRulOk, verifyEvent: verifyEv, signer, nowSec: now60 });
+  assert.equal(repRulingOk.disputes, 1, "genuine arbiterRuling + dual-signed contract attests dispute from single receipt");
 
   // 7) Sentinel rejects self-signed buyer===seller invites
   const relay = await startNostrRelayStub();

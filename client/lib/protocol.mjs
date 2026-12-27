@@ -902,7 +902,10 @@ export const EXACT_MAIL_ANON_RAILS = Object.freeze(new Set([
 ]));
 
 export function normalizeRailToken(railIdOrName) {
-  return String(railIdOrName || "").toUpperCase().replace(/\s+/g, " ").trim();
+  return String(railIdOrName || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[a-z]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 32));
 }
 
 export function isExactAnonymousRail(railIdOrName) {
@@ -954,7 +957,13 @@ export function getRailTimingPolicy(railIdOrName) {
 }
 
 export function activateTwoStagePaymentWindow(tradeRecord, nowUnixSec, railIdOrName) {
-  const policy = getRailTimingPolicy(railIdOrName);
+  const rawLabel = String(railIdOrName ?? tradeRecord?.rail?.name ?? tradeRecord?.rail ?? "");
+  const effLabel = tradeRecord?.isCustomRail && !normalizeRailToken(rawLabel).startsWith("CUSTOM:")
+    ? `CUSTOM: ${rawLabel}`
+    : rawLabel;
+  const derived = getRailTimingPolicy(effLabel);
+  const prev = tradeRecord?.railTimingPolicy;
+  const policy = (prev && prev.isReversible && !derived.isReversible) ? prev : derived;
   const rec = activatePaymentWindow(tradeRecord, nowUnixSec, policy.arrivalWindowSec / 60);
   rec.railTimingPolicy = policy;
   rec.arrivalDeadlineUnix = rec.paymentDeadlineUnix;

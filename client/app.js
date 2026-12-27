@@ -1529,6 +1529,7 @@ $("btn-start").onclick = async () => {
       counterpartyPubHex: selectedOffer.pubkey || "",
       code: cur,
       rail: railObj,
+      isCustomRail: Boolean(selectedOffer.isCustomRail),
       railTimingPolicy: timingPolicy,
       winMins: Math.round(timingPolicy.arrivalWindowSec / 60),
       takerCommitWindowMins: Number($("sel-commit-window").value || 60),
@@ -2327,6 +2328,7 @@ $("btn-toggle-chat").onclick = () => {
 
 $("btn-accept-trade").onclick = async () => {
   try {
+    if (versionGateHalted) throw new Error(versionGateAlert || tr("ver_update_req", "Update required before starting new trades."));
     if (!activeTrade || !activeTrade.pendingProposal) return;
     let addr = String(activeTrade.receiveAddress || "").trim() || (loadSavedWallets()[0]?.address || "");
     if (!addr) {
@@ -2513,6 +2515,9 @@ $("btn-apply-packet").onclick = async () => {
     const raw = ($("inp-peer-packet").value || "").trim();
     if (!raw) throw new Error("Paste the counterparty contract packet first.");
     const packet = JSON.parse(raw);
+    if (versionGateHalted && packet?.format === "monerosouk-contract-proposal-v1") {
+      throw new Error(versionGateAlert || tr("ver_update_req", "Update required before starting new trades."));
+    }
     const desk = await import("./lib/arbiter_desk.mjs");
     const res = await desk.completeAndRunLiveDkg({
       activeTrade,
@@ -2598,7 +2603,7 @@ $("btn-conf").onclick = async () => {
       activeTrade.usedOnion = true;
       lsSet(localStatsKey("xmr_used_onion"), "1");
     }
-    activateTwoStagePaymentWindow(activeTrade, Math.floor(Date.now() / 1000), activeTrade.rail.name);
+    activateTwoStagePaymentWindow(activeTrade, Math.floor(Date.now() / 1000), activeTrade.isCustomRail ? `CUSTOM: ${activeTrade.rail.name}` : activeTrade.rail.name);
     activeTrade.banner = null;
     await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
     renderRoom(activeTrade);
@@ -2715,7 +2720,8 @@ async function executeEscrowSettlement(mode = null) {
             referrerPub: lsGet("xmr_referred_by") || null,
             usedOnion,
             disputed: Boolean(activeTrade.disputed),
-            arbiterRuling: activeTrade.disputed ? (activeTrade.arbiterRuling || null) : null
+            arbiterRuling: activeTrade.disputed ? (activeTrade.arbiterRuling || null) : null,
+            contract: activeTrade.disputed ? (activeTrade.contract || null) : null
           });
           const pubRes = await publishNostrTemplates([baseTpl]);
           if (pubRes?.events?.length) cachedReceipts.unshift(...pubRes.events);
@@ -3679,6 +3685,7 @@ async function handleIncomingMakerProposal(packet) {
     counterpartyPubHex: core.initiatorNostrPub,
     code: cur,
     rail: railObj,
+    isCustomRail: Boolean(matchedOffer.isCustomRail),
     railTimingPolicy: timingPolicy,
     winMins: Math.round(timingPolicy.arrivalWindowSec / 60),
     takerCommitWindowMins: commitWinMins,

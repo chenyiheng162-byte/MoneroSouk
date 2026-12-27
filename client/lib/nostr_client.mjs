@@ -516,12 +516,15 @@ export function buildVersionPolicyFilter() {
   };
 }
 
+export const MAX_VERSION_POLICY_AGE_SEC = 90 * 86400;
+
 export function buildVersionPolicyTemplate({
   latestVersion = APP_CLIENT_VERSION,
   minAllowedVersion = APP_CLIENT_VERSION,
   haltNewTrades = false,
   alertText = "",
-  downloadUrl = "https://github.com/expatri0tic/MoneroSouk/releases/latest"
+  downloadUrl = "https://github.com/expatri0tic/MoneroSouk/releases/latest",
+  expiresAt = null
 } = {}) {
   if (!parseSemverParts(latestVersion) || !parseSemverParts(minAllowedVersion)) {
     throw new Error("BAD_POLICY_SEMVER");
@@ -529,20 +532,28 @@ export function buildVersionPolicyTemplate({
   const cleanUrl = /^https?:\/\/[^\s<>"]+$/i.test(String(downloadUrl || "").trim())
     ? String(downloadUrl).trim().slice(0, 240)
     : "https://github.com/expatri0tic/MoneroSouk/releases/latest";
+  const tags = [
+    ["d", VERSION_POLICY_D],
+    ["t", OFFER_NAMESPACE],
+    ["type", "version-policy"]
+  ];
+  const payload = {
+    latestVersion: String(latestVersion).trim().replace(/^v/, ""),
+    minAllowedVersion: String(minAllowedVersion).trim().replace(/^v/, ""),
+    haltNewTrades: Boolean(haltNewTrades),
+    alertText: String(alertText || "").replace(/[\u0000-\u001f<>]/g, " ").trim().slice(0, 280),
+    downloadUrl: cleanUrl
+  };
+  if (expiresAt != null) {
+    const exp = Number(expiresAt);
+    if (!Number.isInteger(exp) || exp <= 0) throw new Error("BAD_POLICY_EXPIRY");
+    tags.push(["expiration", String(exp)]);
+    payload.expiresAt = exp;
+  }
   return {
     kind: 30078,
-    tags: [
-      ["d", VERSION_POLICY_D],
-      ["t", OFFER_NAMESPACE],
-      ["type", "version-policy"]
-    ],
-    content: JSON.stringify({
-      latestVersion: String(latestVersion).trim().replace(/^v/, ""),
-      minAllowedVersion: String(minAllowedVersion).trim().replace(/^v/, ""),
-      haltNewTrades: Boolean(haltNewTrades),
-      alertText: String(alertText || "").replace(/[\u0000-\u001f<>]/g, " ").trim().slice(0, 280),
-      downloadUrl: cleanUrl
-    })
+    tags,
+    content: JSON.stringify(payload)
   };
 }
 
@@ -551,26 +562,37 @@ export async function evaluateVerifiedVersionPolicy({
   currentVersion = APP_CLIENT_VERSION,
   ownerPubkey = BOOTSTRAP_OWNER_PUBKEY,
   verifyEvent = null,
-  nowSec = Math.floor(Date.now() / 1000)
+  nowSec = Math.floor(Date.now() / 1000),
+  maxPolicyAgeSec = MAX_VERSION_POLICY_AGE_SEC
 } = {}) {
   if (typeof verifyEvent !== "function") throw new Error("VERIFY_EVENT_REQUIRED");
   const owner = String(ownerPubkey || "").toLowerCase();
   const maxTs = Number(nowSec) + 600;
+  const minTs = maxPolicyAgeSec > 0 ? Number(nowSec) - Number(maxPolicyAgeSec) : 0;
   let newest = null;
+  let newestBody = null;
   for (const ev of events || []) {
     if (!ev || ev.kind !== 30078 || String(ev.pubkey || "").toLowerCase() !== owner) continue;
     const ts = Number(ev.created_at || 0);
-    if (!Number.isFinite(ts) || ts <= 0 || ts > maxTs) continue;
+    if (!Number.isFinite(ts) || ts <= 0 || ts > maxTs || ts < minTs) continue;
     const dTag = Array.isArray(ev.tags) ? ev.tags.find((t) => Array.isArray(t) && t[0] === "d") : null;
     if (!dTag || dTag[1] !== VERSION_POLICY_D) continue;
+    const expTag = Array.isArray(ev.tags) ? ev.tags.find((t) => Array.isArray(t) && t[0] === "expiration") : null;
+    if (expTag && Number(expTag[1]) > 0 && Number(expTag[1]) <= Number(nowSec)) continue;
+    let parsedBody = null;
+    try { parsedBody = JSON.parse(ev.content || "{}"); } catch { continue; }
+    if (!parsedBody || typeof parsedBody !== "object") continue;
+    if (parsedBody.expiresAt != null && Number(parsedBody.expiresAt) > 0 && Number(parsedBody.expiresAt) <= Number(nowSec)) continue;
     if (!(await verifyEvent(ev))) continue;
-    if (!newest || ts > Number(newest.created_at)) newest = ev;
+    if (!newest || ts > Number(newest.created_at)) {
+      newest = ev;
+      newestBody = parsedBody;
+    }
   }
-  if (!newest) {
+  if (!newest || !newestBody) {
     return { active: false, mustUpdate: false, updateAvailable: false, haltNewTrades: false };
   }
-  let body = {};
-  try { body = JSON.parse(newest.content || "{}"); } catch { return { active: false, mustUpdate: false, updateAvailable: false, haltNewTrades: false }; }
+  const body = newestBody;
   const latestVersion = parseSemverParts(body.latestVersion) ? String(body.latestVersion).replace(/^v/, "") : currentVersion;
   const minAllowedVersion = parseSemverParts(body.minAllowedVersion) ? String(body.minAllowedVersion).replace(/^v/, "") : currentVersion;
   const belowMin = compareSemver(currentVersion, minAllowedVersion) < 0;

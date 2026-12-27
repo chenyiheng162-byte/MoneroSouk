@@ -252,6 +252,8 @@ export function buildSignedTradeReceiptTemplate({
   usedOnion = false,
   isBeta = true,
   disputed = false,
+  arbiterRuling = null,
+  contract = null,
   ratingStars = null,
   testimonial = "",
   makerReplySec = null
@@ -329,6 +331,7 @@ export function buildSignedTradeReceiptTemplate({
     principalAtomic: principal.toString(),
     settlementTxid: txid,
     disputed: Boolean(disputed),
+    ...(disputed && arbiterRuling ? { arbiterRuling, ...(contract ? { contract } : {}) } : {}),
     ratingStars: stars,
     testimonial: cleanNote,
     makerReplySec: replySec
@@ -610,21 +613,38 @@ export async function evaluateFeeAnchoredReputation({
 
     const disputedAuthors = new Set(body.disputed === true ? [authorPub] : []);
     let rulingAttested = false;
-    if (body.disputed === true && body.arbiterRuling && typeof body.arbiterRuling === "object") {
-      const r = body.arbiterRuling;
-      const arbPub = String(r.arbiterNostrPub || "").toLowerCase();
-      const rDigest = String(r.rulingDigestHex || "").toLowerCase();
-      const rSig = String(r.rulingSigHex || "").toLowerCase();
-      if (
-        /^[0-9a-f]{64}$/.test(arbPub)
-        && arbPub !== buyerPub
-        && arbPub !== sellerPub
-        && String(r.contractDigestHex || "").toLowerCase() === digestHex
-        && /^[0-9a-f]{64}$/.test(rDigest)
-        && /^[0-9a-f]{128}$/.test(rSig)
-      ) {
-        const rOk = await signer("BIP340_VERIFY", { pubHex: arbPub, msgHex: rDigest, sigHex: rSig });
-        rulingAttested = Boolean(rOk && rOk.valid);
+    if (
+      body.disputed === true
+      && body.arbiterRuling && typeof body.arbiterRuling === "object"
+      && body.contract && typeof body.contract === "object"
+    ) {
+      try {
+        const [{ canonicalAnyTradeContract, anyTradeContractDigestHex }, { verifyArbiterRuling }] = await Promise.all([
+          import("./protocol.mjs"),
+          import("./arbiter_desk.mjs")
+        ]);
+        const canonContract = canonicalAnyTradeContract(body.contract);
+        const calcDigest = await anyTradeContractDigestHex(canonContract);
+        if (
+          calcDigest === digestHex
+          && canonContract.buyerNostrPub === buyerPub
+          && canonContract.sellerNostrPub === sellerPub
+          && canonContract.arbiterNostrPub !== buyerPub
+          && canonContract.arbiterNostrPub !== sellerPub
+        ) {
+          await verifyArbiterRuling({
+            ruling: body.arbiterRuling,
+            contract: canonContract,
+            contractDigestHex: digestHex,
+            groupPubHex: null,
+            depositAddress: null,
+            depositInputsHex: null,
+            signer
+          });
+          rulingAttested = true;
+        }
+      } catch (_) {
+        rulingAttested = false;
       }
     }
 
