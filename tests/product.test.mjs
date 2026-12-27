@@ -360,11 +360,19 @@ test("05: Hostile-node RPC guard (disjoint Node Set A/B + sorted single-shot fai
     /RPC_ABORT_EMPTY_GET_OUTS/
   );
 
-  const goodKey = "a".repeat(64);
-  const goodMask = "b".repeat(64);
-  const fullValid = batch.map((idx) => ({ index: idx, unlocked: true, key: goodKey, mask: goodMask }));
+  const fullValid = batch.map((idx) => ({
+    index: idx,
+    unlocked: true,
+    key: (idx + 1).toString(16).padStart(64, "0"),
+    mask: (idx + 10001).toString(16).padStart(64, "0")
+  }));
   const unlocked = validateSingleShotGetOutsResponse({ requestedIndices: batch, realOutputIndex: 500, rpcOuts: fullValid });
   assert.ok(unlocked.length >= 16);
+  const dupOuts = batch.map((idx) => ({ index: idx, unlocked: true, key: "a".repeat(64), mask: (idx + 10001).toString(16).padStart(64, "0") }));
+  assert.throws(
+    () => validateSingleShotGetOutsResponse({ requestedIndices: batch, realOutputIndex: 500, rpcOuts: dupOuts }),
+    /RPC_ABORT_DUPLICATE_RING_KEY/
+  );
 
   const ring16 = unlocked.slice(0, 16);
   assert.equal(verifyMultiNodeRingAgreement([ring16, [...ring16].reverse()]), true);
@@ -1357,12 +1365,16 @@ test("20: price oracle median, 5% band, single-feed, FX fallback, fail-open and 
   const disagree = selectSpotPrice([{ source: "a", price: 100 }, { source: "b", price: 106 }]);
   assert.equal(disagree.ok, false);
   assert.equal(disagree.reason, "PRICE_DISAGREEMENT");
-  const single = selectSpotPrice([{ source: "a", price: 100 }, { source: "b", price: null }]);
+  const unanchoredSingle = selectSpotPrice([{ source: "a", price: 100 }, { source: "b", price: null }]);
+  assert.equal(unanchoredSingle.ok, false);
+  assert.equal(unanchoredSingle.reason, "SINGLE_FEED_UNANCHORED");
+  const single = selectSpotPrice([{ source: "a", price: 100 }, { source: "b", price: null }], { referencePrice: 102 });
   assert.equal(single.ok, true);
   assert.equal(single.price, 100);
   assert.equal(single.method, "single");
 
   const fxFallback = await fetchPriceOracle({
+    referencePrice: 102,
     fetchImpl: async (url) => {
       if (url === PRICE_ENDPOINTS.coingecko) throw new Error("offline");
       if (url === PRICE_ENDPOINTS.coinpaprika) return jsonResponse({ quotes: { USD: { price: 101 } } });
@@ -1505,7 +1517,7 @@ test("22: service worker v2.0.20 lazy-loads non-English locales and fails closed
   assert.equal(sw.includes("return fetch(e.request);"), false, "sw.js must never fail open");
   assert.ok(sw.includes("ASSET_HASHES"));
   assert.ok(sw.includes("SW_INTEGRITY_MISMATCH"));
-  assert.ok(sw.includes('if (e.data === "SKIP_WAITING") self.skipWaiting();'));
+  assert.ok(sw.includes('if (e.data === "SKIP_WAITING" && e.source) self.skipWaiting();'));
   assert.ok(sw.includes('"./i18n/en.json"'));
   assert.ok(sw.includes('"./lib/rtl.mjs"'));
   for (const locale of ["zh", "hi", "ar", "fr", "bn", "ur", "ru", "de", "ja", "pcm", "vi", "tl", "es", "pt", "id", "sw", "th"]) {
@@ -2767,8 +2779,8 @@ test("39: beta.6 Chunk 2A anon nyms, encrypted backup, dual-deposit Tier-0/Tier-
     verifyEvent: (ev) => verifyNostrEvent(ev, signer),
     signer,
     confirmedFeeProofs: new Map([
-      [txGood, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "10000000000", confirmations: 12 }],
-      [txFake, { feeAddress: MAINNET_RECIPIENT, feeAmountAtomic: "10000000000", confirmations: 12 }]
+      [txGood, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "10000000000", confirmations: 12, contractDigestHex: sb.digestHex, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
+      [txFake, { feeAddress: MAINNET_RECIPIENT, feeAmountAtomic: "10000000000", confirmations: 12, contractDigestHex: "ab".repeat(32), buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]
     ])
   });
   assert.equal(rep.settledTrades, 1);
@@ -3954,9 +3966,10 @@ test("50: beta.9 wash-resistant dual-signed reputation, local bank-name commitme
     signer
   });
 
+  const honestBody = JSON.parse(honestEv.content);
   const proofs = new Map([
-    [sharedTxid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15 }],
-    ["90".repeat(32), { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15 }]
+    [sharedTxid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, contractDigestHex: honestBody.contractDigestHex, buyerNostrPub: honestBody.buyerNostrPub, sellerNostrPub: honestBody.sellerNostrPub }],
+    ["90".repeat(32), { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, contractDigestHex: "56".repeat(32), buyerNostrPub: cPub, sellerNostrPub: dPub }]
   ]);
 
   const repA = await evaluateFeeAnchoredReputation({
@@ -4321,7 +4334,7 @@ test("54: Issue #27 fixes (end-to-end ArbiterRuling producer->delivery->release,
     },
     skHex: aSk, signer
   });
-  const proofs = new Map([[txid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, blockTimestamp: blockTs }]]);
+  const proofs = new Map([[txid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, blockTimestamp: blockTs, contractDigestHex: digHonest, buyerNostrPub: aPub, sellerNostrPub: bPub }]]);
   const sharedState = { settledByTxid: new Map(), globalSeenContracts: new Map() };
   const repA = await evaluateFeeAnchoredReputation({
     pubkey: aPub, receiptEvents: [backdatedCopycat, honestReceipt], verifyEvent: (ev) => verifyNostrEvent(ev, signer),
@@ -4774,6 +4787,7 @@ test("56: v0.3.0-beta.3 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poiso
   const { buildTradeReceiptFilter } = await import("../client/lib/nostr_client.mjs");
   const {
     buildSignedTradeReceiptTemplate,
+    createTxClaimProofHex,
     findFeeTxKeyHex,
     verifyFeeProofsForReceipts,
     refreshVerifiedReputationMap
@@ -4925,6 +4939,17 @@ test("56: v0.3.0-beta.3 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poiso
   });
   const poisonEv = await signNostrEvent({ event: { ...poisonTpl, created_at: blockTs + 10 }, skHex: sellerSk, signer });
 
+  const txClaimProofHex = await createTxClaimProofHex({
+    txKeys: signedRelease.txKeys,
+    txHex: signedRelease.txHex,
+    feeTxKeyHex,
+    settlementTxid: signedRelease.txidHex,
+    contractDigestHex: bSigned.digestHex,
+    buyerNostrPub: buyerPub,
+    sellerNostrPub: sellerPub
+  });
+  assert.match(String(txClaimProofHex || ""), /^[0-9a-f]{192}$/, "generated zero-knowledge txClaimProofHex from primary txKey");
+
   const reviewTpl = buildSignedTradeReceiptTemplate({
     contractDigestHex: bSigned.digestHex,
     contractSignatures,
@@ -4933,6 +4958,7 @@ test("56: v0.3.0-beta.3 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poiso
     principalAtomic: principalAtomic.toString(),
     settlementTxid: signedRelease.txidHex,
     feeTxKeyHex,
+    txClaimProofHex,
     currency: "EUR",
     makerSide: "MAKER_SELLS_XMR",
     turnSec: 420,
@@ -4962,9 +4988,10 @@ test("56: v0.3.0-beta.3 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poiso
     principalAtomic: principalAtomic.toString(),
     settlementTxid: signedRelease.txidHex,
     feeTxKeyHex,
+    txClaimProofHex,
     currency: "USD"
   });
-  const replayEv = await signNostrEvent({ event: { ...replayTpl, created_at: blockTs + 60 }, skHex: atk1Sk, signer });
+  const replayEv = await signNostrEvent({ event: { ...replayTpl, created_at: blockTs + 5 }, skHex: atk1Sk, signer });
 
   const flt = buildTradeReceiptFilter({ pubkeys: [buyerPub, sellerPub, refPub], limit: 80 });
   assert.deepEqual(flt.kinds, [38385]);
@@ -5684,8 +5711,17 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
     pubkey: ownerPub,
     signEvent: async (tpl) => ({ ...tpl, id: "ab".repeat(32), pubkey: ownerPub, sig: "cd".repeat(64) })
   };
+  await assert.rejects(
+    () => approveArbiterApplication({
+      applicantPubHex: newArb, ownerSigner: fakeOwnerSigner,
+      relayClient: { queryOnce: async () => [], publish: async () => ({ relaysSent: 1, relaysTotal: 1 }) },
+      activePubkeys: []
+    }),
+    /VERIFY_EVENT_REQUIRED/
+  );
   const appRes = await approveArbiterApplication({
     applicantPubHex: newArb, ownerSigner: fakeOwnerSigner,
+    verifyEvent: async () => true,
     relayClient: {
       queryOnce: async () => [{ kind: 30008, pubkey: ownerPub, created_at: now60 - 30, tags: [["d", "monerosouk-v1:active-arbiters"], ["p", existingArb]], content: "" }],
       publish: async () => ({ relaysSent: 1, relaysTotal: 1 })
@@ -5696,6 +5732,7 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   await assert.rejects(
     () => approveArbiterApplication({
       applicantPubHex: newArb, ownerSigner: fakeOwnerSigner,
+      verifyEvent: async () => true,
       relayClient: { queryOnce: async () => [], publish: async () => ({ relaysSent: 1, relaysTotal: 1 }) },
       activePubkeys: []
     }),
@@ -5704,6 +5741,7 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   await assert.rejects(
     () => revokeArbiter({
       applicantPubHex: newArb, ownerSigner: fakeOwnerSigner,
+      verifyEvent: async () => true,
       relayClient: { queryOnce: async () => [], publish: async () => ({ relaysSent: 1, relaysTotal: 1 }) },
       activePubkeys: []
     }),
@@ -5744,7 +5782,7 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   const cDigest = "55".repeat(32);
   const txid = "66".repeat(32);
   const sigs = { buyer: await signOf(buyerSk)(cDigest), seller: await signOf(sellerSk)(cDigest) };
-  const proofs = new Map([[txid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, blockTimestamp: now60 - 600 }]]);
+  const proofs = new Map([[txid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, blockTimestamp: now60 - 600, contractDigestHex: cDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]]);
   const rBuyer = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: false }), created_at: now60 - 500 }, skHex: buyerSk, signer });
   const rSellerSpite = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: true }), created_at: now60 - 480 }, skHex: sellerSk, signer });
   const repOneSide = await evaluateFeeAnchoredReputation({ pubkey: buyerPub, receiptEvents: [rBuyer, rSellerSpite], confirmedFeeProofs: proofs, verifyEvent: verifyEv, signer, nowSec: now60 });
@@ -5807,7 +5845,7 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   });
   const txidRul = "67".repeat(32);
   const halfSigs = { buyer: await signOf(buyerSk)(half.digestHex), seller: half.packet.signatures.seller };
-  const proofsRul = new Map([[txidRul, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: now60 - 600 }]]);
+  const proofsRul = new Map([[txidRul, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: now60 - 600, contractDigestHex: half.digestHex, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]]);
   const rForgedRuling = await signNostrEvent({
     event: {
       ...buildSignedTradeReceiptTemplate({
@@ -5830,7 +5868,7 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   assert.equal(repForged.disputes, 0, "forged arbiter ruling signature ignored");
 
   const txidRulOk = "68".repeat(32);
-  const proofsRulOk = new Map([[txidRulOk, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: now60 - 600 }]]);
+  const proofsRulOk = new Map([[txidRulOk, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: now60 - 600, contractDigestHex: half.digestHex, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]]);
   const rRealRuling = await signNostrEvent({
     event: {
       ...buildSignedTradeReceiptTemplate({
@@ -5882,4 +5920,17 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   assert.ok(fs.readFileSync(path.join(ROOT, "android/app/src/main/java/com/monerosouk/app/MainActivity.java"), "utf8").includes("TradeGuardService.INTERNAL_INTENT_TOKEN.equals(tok)"));
   assert.equal(fs.readFileSync(path.join(ROOT, ".github/workflows/pages.yml"), "utf8").includes("rm -f _site/_headers"), false);
   assert.ok(fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8").includes("FRAME_EMBEDDING_BLOCKED"));
+  // 9) Run-5 regressions: mergeOfferBook tombstone, dual-deposit downgrade guard, chain-tip decoys & MainActivity proxy await
+  const baseEv60 = {
+    kind: 38383, id: "e1", pubkey: sellerPub, created_at: now60 - 100,
+    tags: [["d", "monerosouk-v1:order:ORD-TOMB-60"], ["t", "monerosouk-v1"], ["z", "order"], ["k", "sell"], ["f", "EUR"], ["s", "pending"], ["fa", "50", "200"], ["pm", "SEPA"]],
+    content: JSON.stringify({ offerId: "ORD-TOMB-60", side: "MAKER_SELLS_XMR", currency: "EUR", rails: ["SEPA"], amountMin: 50, amountMax: 200, depositBps: 1500 })
+  };
+  const cancelEv60 = { ...baseEv60, id: "e2", created_at: now60 - 10, tags: baseEv60.tags.map((t) => t[0] === "s" ? ["s", "canceled"] : t) };
+  assert.equal(mergeOfferBook([baseEv60, cancelEv60], 50).length, 0, "newer canceled offer removes older pending offer");
+  const tipCands = buildLiveCandidateIndices(250000, 75, { maxOutputIndex: 300000 });
+  assert.ok(tipCands.some((idx) => idx > 250000), "decoy candidates include outputs newer than real output when tip > real");
+  assert.ok(fs.readFileSync(path.join(ROOT, "android/app/src/main/java/com/monerosouk/app/MainActivity.java"), "utf8").includes("applySavedProxy(bootWebView)"));
+  assert.ok(fs.readFileSync(path.join(ROOT, "site/arbitrate.html"), "utf8").includes("FRAME_EMBEDDING_BLOCKED"));
+
 });

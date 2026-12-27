@@ -87,11 +87,26 @@ try {
       location.reload();
     });
     navigator.serviceWorker.register("./sw.js").then((reg) => {
-      const activateWaiting = (w) => {
+      const promptSwUpdate = (w) => {
         if (!w) return;
-        if (swTradeBusy()) { swUpdateReady = true; swWaitingWorker = w; return; }
-        try { w.postMessage("SKIP_WAITING"); } catch (_) {}
+        swUpdateReady = true;
+        swWaitingWorker = w;
+        const bar = document.getElementById("nudge-bar");
+        if (!bar || bar.dataset.swPrompt === "1") return;
+        bar.dataset.swPrompt = "1";
+        bar.textContent = "A new MoneroSouk update is ready. ";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn-primary small";
+        btn.textContent = "Apply Update";
+        btn.onclick = () => {
+          if (swTradeBusy()) return;
+          if (swWaitingWorker) { try { swWaitingWorker.postMessage("SKIP_WAITING"); } catch (_) {} }
+        };
+        bar.appendChild(btn);
+        bar.classList.remove("hidden");
       };
+      const activateWaiting = (w) => promptSwUpdate(w);
       if (reg.waiting) activateWaiting(reg.waiting);
       reg.addEventListener("updatefound", () => {
         const inst = reg.installing;
@@ -1655,12 +1670,16 @@ function startCreateOfferWizard(existing = null) {
     $("mk-max-xmr").value = String(Math.min(myRank.maxXmr, Number(existing.maxXmr || myRank.maxXmr)));
     $("desk-deposit-bps").value = String(existing.depositBps || 1500);
     $("chk-no-newbies").checked = !existing.allowFirstBuyZeroDeposit;
+    if ($("mk-min-trades")) $("mk-min-trades").value = String(Number(existing.minSettledTrades || 0));
+    if ($("mk-min-age")) $("mk-min-age").value = String(Number(existing.minAccountAgeDays || 0));
   } else {
     const defMax = Number(Math.min(0.9845, myRank.maxXmr - 0.0015).toFixed(4));
     const defMin = Number(Math.min(0.1235, Math.max(0.0125, defMax * 0.25)).toFixed(4));
     $("mk-min-xmr").value = String(defMin);
     $("mk-max-xmr").value = String(defMax > defMin ? defMax : myRank.maxXmr);
     $("chk-no-newbies").checked = true;
+    if ($("mk-min-trades")) $("mk-min-trades").value = "0";
+    if ($("mk-min-age")) $("mk-min-age").value = "0";
   }
 
   const wallets = loadSavedWallets();
@@ -1956,6 +1975,8 @@ $("btn-publish").onclick = async () => {
       amountMax,
       depositBps: depBps,
       allowFirstBuyZeroDeposit: allowZero,
+      minSettledTrades: Number($("mk-min-trades").value || 0),
+      minAccountAgeDays: Number($("mk-min-age").value || 0),
       operatingHours: hours,
       timezone: tz,
       walletAddress: $("mk-wallet-addr").value.trim(),
@@ -2019,8 +2040,17 @@ function renderMyOffersList() {
           side: item.side,
           currency: item.currency,
           rails: [r],
+          isCustomRail: Boolean(item.isCustomRail),
+          customDetails: item.customDetails || "",
           amountMin: item.amountMin,
           amountMax: item.amountMax,
+          minXmr: item.minXmr,
+          maxXmr: item.maxXmr,
+          minSettledTrades: Number(item.minSettledTrades || 0),
+          minAccountAgeDays: Number(item.minAccountAgeDays || 0),
+          allowFirstBuyZeroDeposit: Boolean(item.allowFirstBuyZeroDeposit),
+          operatingHours: item.operatingHours || "Always available",
+          timezone: item.timezone || "UTC",
           marginBps: item.marginBps,
           depositBps: item.depositBps,
           arbiterPubHex: PINNED_ARBITER.pubHex,
@@ -2681,6 +2711,20 @@ async function executeEscrowSettlement(mode = null) {
       });
     }
     activeTrade.feeTxKeyHex = feeTxKeyHex;
+    let txClaimProofHex = null;
+    if (feeTxKeyHex && Array.isArray(res?.txKeys) && res?.txHex && res?.txidHex && activeTrade.contract && activeTrade.contractDigestHex) {
+      txClaimProofHex = await makerDeskMod.createTxClaimProofHex({
+        txKeys: res.txKeys,
+        txHex: res.txHex,
+        feeTxKeyHex: feeTxKeyHex,
+            txClaimProofHex: activeTrade.txClaimProofHex || null,
+        settlementTxid: res.txidHex,
+        contractDigestHex: activeTrade.contractDigestHex,
+        buyerNostrPub: activeTrade.contract.buyerNostrPub,
+        sellerNostrPub: activeTrade.contract.sellerNostrPub
+      });
+    }
+    activeTrade.txClaimProofHex = txClaimProofHex;
     activeTrade.ceremony = {
       ...(activeTrade.ceremony || {}),
       state: "TX_SIGNED",
@@ -2714,6 +2758,7 @@ async function executeEscrowSettlement(mode = null) {
             principalAtomic: activeTrade.escrowSummary.principalAtomic,
             settlementTxid: res.txidHex,
             feeTxKeyHex,
+            txClaimProofHex: activeTrade.txClaimProofHex || null,
             currency: activeTrade.code || null,
             makerSide: activeTrade.side || null,
             turnSec,
@@ -3161,13 +3206,25 @@ function applyAndroidProxySelection() {
     alert("Use a localhost proxy URI such as socks5://127.0.0.1:9050.");
   }
 }
+function reconnectWatchersAfterProxyChange() {
+  if (backgroundWatcher) {
+    try { backgroundWatcher.close(); } catch (_) {}
+    backgroundWatcher = null;
+  }
+  relayConnected = false;
+  updateConnectivityBadge("connecting");
+  void syncBackgroundWatcher();
+}
 $("adv-net").onchange = () => {
   applyAndroidProxySelection();
-  updateConnectivityBadge(relayConnected ? "online" : "offline");
+  reconnectWatchersAfterProxyChange();
   refreshNudgeBanner();
 };
 $("adv-proxy-uri").onchange = () => {
-  if ($("adv-net").value === "tor_vpn") applyAndroidProxySelection();
+  if ($("adv-net").value === "tor_vpn") {
+    applyAndroidProxySelection();
+    reconnectWatchersAfterProxyChange();
+  }
 };
 
 $("btn-apply-custom-node").onclick = () => {
@@ -3623,7 +3680,7 @@ async function handleIncomingMakerProposal(packet) {
       && BigInt(core.amountAtomic) <= TIER0_MAX_PICONERO;
     if (!allowZero) return;
   }
-  if (Number(matchedOffer.minPeerTrades || 0) > Number(peerRep.settledTrades || 0)) return;
+  if (Number(matchedOffer.minSettledTrades ?? matchedOffer.minPeerTrades ?? 0) > Number(peerRep.settledTrades || 0)) return;
   const tp = evaluateTwoPartyTradeLimit({
     amountXmr: xmr,
     offerMaxXmr: matchedOffer.maxXmr || MAX_PROTOCOL_TRADE_XMR,
@@ -3658,6 +3715,10 @@ async function handleIncomingMakerProposal(packet) {
   }
   const jitter = await computeCurrencyJitter({ tradeId: tid, baseAmount: baseFiat, currencyMeta: meta, railMeta: railObj });
 
+  if (seenProposalTradeIds.size >= 512) {
+    const oldestTid = seenProposalTradeIds.values().next().value;
+    if (oldestTid !== undefined) seenProposalTradeIds.delete(oldestTid);
+  }
   seenProposalTradeIds.add(tid);
   const commitWinMins = Math.min(240, Math.max(15, Number(core.takerCommitWindowMins || 60)));
   const walletAddr = matchedOffer.walletAddress || loadSavedWallets()[0]?.address || "";
@@ -3764,7 +3825,7 @@ async function handleWatchedRoomPacket(rec, msg, ev) {
   }
 
   if (msg.format === arbiterDeskMod.CONTRACT_SIGNED_FORMAT && msg.contract?.tradeId === rec.tradeId) {
-    if (rec._dkgRunning || rec.ceremony?.depositReady) return;
+    if (rec.awaitingMakerAccept || rec._dkgRunning || rec.ceremony?.depositReady) return;
     if (msg.accepterBucketPayload && !rec.peerBucketPayload) {
       try {
         rec.peerBucketPayload = await verifyProtocolPaymentPayload(msg.accepterBucketPayload);
@@ -3954,10 +4015,26 @@ async function bootApp() {
     }, 1000);
   }
   const recoverable = await journal.listActiveTrades();
+  const nowBootSec = Math.floor(Date.now() / 1000);
+  const validSnaps = [];
   for (const entry of recoverable) {
-    if (entry.snapshot && entry.snapshot.tradeId) {
-      openTrades.set(entry.snapshot.tradeId, entry.snapshot);
+    const snap = entry?.snapshot;
+    if (!snap || !snap.tradeId) continue;
+    if (snap.state === "RELEASED_2_OF_3" || snap.state === "REFUNDED_0_FEE") continue;
+    if ((snap.awaitingMakerAccept || snap.state === "AWAITING_MAKER_DECISION") && nowBootSec > Number(snap.requestExpiresAtUnix || (Number(snap.createdAtUnix || 0) + 3600))) {
+      await journal.clearTrade(snap.tradeId);
+      continue;
     }
+    validSnaps.push(snap);
+  }
+  validSnaps.sort((a, b) => {
+    const aPend = a.awaitingMakerAccept ? 1 : 0;
+    const bPend = b.awaitingMakerAccept ? 1 : 0;
+    if (aPend !== bPend) return aPend - bPend;
+    return Number(b.createdAtUnix || 0) - Number(a.createdAtUnix || 0);
+  });
+  for (const snap of validSnaps.slice(0, 24)) {
+    openTrades.set(snap.tradeId, snap);
   }
   updateNavBadges();
   void syncBackgroundWatcher();

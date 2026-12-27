@@ -75,12 +75,36 @@ export async function getLookupPoolInfo(nodes, opts = {}) {
   if (!(maxH > 0) || maxH - minH > 2) throw new Error(`LOOKUP_HEIGHT_MISMATCH:${minH}..${maxH}`);
   return { height: maxH, infos };
 }
-export function selectRing16(unlocked, realOutputIndex) {
+function nextSeededIndex(stateObj, bound) {
+  let x = stateObj.s >>> 0;
+  x ^= (x << 13) >>> 0;
+  x ^= x >>> 17;
+  x ^= (x << 5) >>> 0;
+  stateObj.s = (x >>> 0) || 0x9e3779b9;
+  return stateObj.s % bound;
+}
+
+function makeRingSelectionSeed() {
+  const a = new Uint32Array(1);
+  crypto.getRandomValues(a);
+  return (a[0] >>> 0) || 0x6d2b79f5;
+}
+
+export function selectRing16(unlocked, realOutputIndex, selectionSeed = null) {
   if (!Array.isArray(unlocked)) throw new Error("INVALID_UNLOCKED_RING");
   const real = unlocked.find((o) => o.index === realOutputIndex);
   if (!real) throw new Error("REAL_OUTPUT_MISSING_FROM_RING");
   const others = unlocked.filter((o) => o.index !== realOutputIndex);
-  const ring = [real, ...others.slice(0, RING_SIZE - 1)].sort((a, b) => a.index - b.index);
+  if (others.length < RING_SIZE - 1) throw new Error(`INSUFFICIENT_RING_MEMBERS:${others.length + 1}`);
+  const pool = [...others];
+  const st = { s: (Number(selectionSeed) >>> 0) || makeRingSelectionSeed() };
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = nextSeededIndex(st, i + 1);
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  const ring = [real, ...pool.slice(0, RING_SIZE - 1)].sort((a, b) => a.index - b.index);
   if (ring.length !== RING_SIZE) throw new Error(`INSUFFICIENT_RING_MEMBERS:${ring.length}`);
   return ring.map((o) => ({
     index: o.index,
@@ -91,6 +115,7 @@ export function selectRing16(unlocked, realOutputIndex) {
 export async function fetchGetOutsSingleShotFromNode(node, {
   realOutputIndex,
   candidateIndices,
+  selectionSeed = null,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS
 }) {
@@ -115,21 +140,24 @@ export async function fetchGetOutsSingleShotFromNode(node, {
     realOutputIndex,
     rpcOuts: res.outs
   });
-  return selectRing16(unlocked, realOutputIndex);
+  return selectRing16(unlocked, realOutputIndex, selectionSeed);
 }
 export async function fetchDecoyRingFromLookupNodes({
   lookupNodes,
   realOutputIndex,
   candidateIndices,
+  selectionSeed = null,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS
 }) {
   const list = normalizeNodes(lookupNodes);
   if (list.length < 2) throw new Error("RING_QUORUM_REQUIRED: Need at least 2 Lookup Set A nodes.");
+  const sharedSeed = (Number(selectionSeed) >>> 0) || makeRingSelectionSeed();
   const rings = await Promise.all(
     list.map((n) => fetchGetOutsSingleShotFromNode(n, {
       realOutputIndex,
       candidateIndices,
+      selectionSeed: sharedSeed,
       fetchImpl,
       timeoutMs
     }))
@@ -256,7 +284,8 @@ export async function broadcastSignedTx({
     }
     throw lastErr || new Error("CLEARNET_BROADCAST_FAILED");
   }
-  const torQuorum = vnodes.length >= 2 ? 2 : 1;
+  if (vnodes.length < 2) throw new Error("VERIFY_QUORUM_REQUIRED: Need at least 2 independent verify nodes.");
+  const torQuorum = 2;
   for (const node of bnodes) {
     try {
       await send(node);
@@ -418,12 +447,49 @@ function sampleGamma(shape, scale) {
   }
   return shape * scale;
 }
-export function buildLiveCandidateIndices(realOutputIndex, count = CANDIDATES_PER_INPUT) {
+async function fetchTipMaxOutputIndex(nodes, { fallbackMaxIndex, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  const list = normalizeNodes(nodes);
+  try {
+    const totals = await Promise.all(list.map(async (n) => {
+      const r = await postRpc({
+        url: n.url,
+        path: "/json_rpc",
+        rawBody: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "0",
+          method: "get_output_histogram",
+          params: { amounts: [0], min_count: 0, max_count: 0, unlocked: false, recent_cutoff: 0 }
+        }),
+        fetchImpl,
+        timeoutMs
+      });
+      const hist = r?.result?.histogram || [];
+      const row = hist.find((h) => Number(h.amount || 0) === 0);
+      const total = Number(row?.total_instances || 0);
+      return Number.isInteger(total) && total > 0 ? total - 1 : 0;
+    }));
+    const minTip = Math.min(...totals);
+    if (minTip > fallbackMaxIndex) return minTip;
+  } catch (_) {}
+  return fallbackMaxIndex;
+}
+
+export function buildLiveCandidateIndices(realOutputIndex, count = CANDIDATES_PER_INPUT, opts = {}) {
   const real = Number(realOutputIndex);
   if (!Number.isInteger(real) || real < 0) throw new Error("BAD_REAL_OUTPUT_INDEX");
   const target = Math.max(RING_SIZE, Math.min(CANDIDATES_PER_INPUT, Number(count) || CANDIDATES_PER_INPUT));
-  const maxIdx = Math.max(real, target + 32);
+  const rawTip = typeof opts === "number" ? opts : opts?.maxOutputIndex;
+  const tipMax = Number.isInteger(rawTip) && rawTip > real ? rawTip : Math.max(real, target + 32);
+  const maxIdx = Math.max(real, tipMax);
   const picked = new Set([real]);
+  if (maxIdx > real) {
+    const newerSpan = maxIdx - real;
+    const wantNewer = Math.min(newerSpan, Math.max(4, Math.floor(target * 0.25)));
+    for (let i = 0; i < wantNewer * 6 && picked.size < 1 + wantNewer; i++) {
+      const cand = real + 1 + Math.floor(randUnit() * newerSpan);
+      if (cand > real && cand <= maxIdx) picked.add(cand);
+    }
+  }
   for (let i = 0; i < target * 8 && picked.size < target; i++) {
     const ageSec = Math.exp(sampleGamma(19.28, 1 / 1.61));
     const offset = Math.max(1, Math.floor((ageSec / 120) * 15));
@@ -507,12 +573,17 @@ export async function prepareLiveDepositInput({
   const oIndexes = refIdxJson
     ? txRecord.output_indices
     : await fetchOutputIndices(lookupNodes, txid, { fetchImpl, timeoutMs });
+  const maxTxOut = Math.max(...oIndexes.filter((x) => Number.isInteger(x)), 0);
+  const consensusMinTip = maxTxOut + Math.max(0, minChainHeight - blockHeight);
+  const tipMaxOutputIndex = candidateIndices == null
+    ? await fetchTipMaxOutputIndex(lookupNodes, { fallbackMaxIndex: consensusMinTip, fetchImpl, timeoutMs })
+    : consensusMinTip;
   let lastErr = null;
   for (const match of scanned.matches) {
     const realOutputIndex = oIndexes[match.outputIndex];
     if (!Number.isInteger(realOutputIndex)) { lastErr = new Error("DEPOSIT_OUTPUT_INDEX_MISSING"); continue; }
     const resolvedCandidates = candidateIndices == null
-      ? buildLiveCandidateIndices(realOutputIndex)
+      ? buildLiveCandidateIndices(realOutputIndex, CANDIDATES_PER_INPUT, { maxOutputIndex: Math.max(realOutputIndex, tipMaxOutputIndex) })
       : candidateIndices;
     if (!resolvedCandidates.includes(realOutputIndex)) throw new Error("REAL_OUTPUT_MISSING_FROM_CANDIDATES");
     const ring = await fetchDecoyRingFromLookupNodes({

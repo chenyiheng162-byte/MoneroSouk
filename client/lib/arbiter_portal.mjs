@@ -184,6 +184,7 @@ async function signAndPublish(signer, relayClient, template) {
 
 async function fetchLatestOwnerArbiterList(relayClient, verifyEvent = null) {
   if (!relayClient || typeof relayClient.queryOnce !== "function") return null;
+  if (typeof verifyEvent !== "function") throw new Error("VERIFY_EVENT_REQUIRED");
   const maxTs = Math.floor(Date.now() / 1000) + 600;
   const lists = await relayClient.queryOnce({
     filter: { authors: [OWNER_PUBKEY], kinds: [30008], limit: 20 },

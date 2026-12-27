@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss: ws: https: http:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none';">
 <title>Apply to be a MoneroSouk arbiter</title>
 <meta name="description" content="Apply to become a volunteer MoneroSouk arbiter. Prove trustworthiness with public work, PGP, and a self-custody Nostr identity or encrypted arbiter keyfile.">
 <meta name="color-scheme" content="dark">
@@ -145,6 +147,7 @@
 </footer>
 
 <script type="module">
+if (window.self !== window.top) { document.documentElement.textContent = ""; try { window.top.location = window.self.location.href; } catch (_) {} throw new Error("FRAME_EMBEDDING_BLOCKED"); }
 const $ = (id) => document.getElementById(id);
 const APPLICATION_FORMAT = "monerosouk-arbiter-application-v1";
 const APPLICATION_STORAGE_KEY = "monerosouk_arbiter_application";

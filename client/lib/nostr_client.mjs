@@ -333,16 +333,47 @@ export async function filterVouchedArbiters({
   }
   return [...byPub.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
-export function mergeOfferBook(events, limit = 50) {
-  const byKey = new Map();
-  for (const ev of events || []) {
-    const offer = parseOfferEvent(ev);
-    if (!offer) continue;
-    const key = `${offer.pubkey || ""}:${offer.offerId}`;
-    const prev = byKey.get(key);
-    if (!prev || offer.createdAt >= prev.createdAt) byKey.set(key, offer);
+function extractRawOfferSlot(ev) {
+  if (!ev || typeof ev !== "object") return null;
+  const pub = String(ev.pubkey || "").toLowerCase();
+  const ts = Number(ev.created_at || 0);
+  if (ev.kind === KIND_P2P_ORDER && Array.isArray(ev.tags)) {
+    const tag = (n) => {
+      const hit = ev.tags.find((t) => Array.isArray(t) && t[0] === n);
+      return hit && hit[1] != null ? String(hit[1]) : "";
+    };
+    if (tag("t") !== OFFER_NAMESPACE || tag("z") !== "order") return null;
+    let body = {};
+    if (typeof ev.content === "string" && ev.content.trim()) {
+      try { body = JSON.parse(ev.content); } catch { body = {}; }
+    }
+    const oid = String(body.offerId ?? tag("d").replace(`${OFFER_NAMESPACE}:order:`, ""));
+    if (!oid) return null;
+    const st = (tag("s") || String(body.status || "pending")).toLowerCase();
+    return { key: `${pub}:${oid}`, ts, tombstone: st === "canceled" || st === "cancelled" || st === "completed" };
   }
-  return [...byKey.values()]
+  const parsed = parseOfferEvent(ev);
+  if (!parsed) return null;
+  return { key: `${parsed.pubkey || pub}:${parsed.offerId}`, ts: Number(parsed.createdAt || ts), tombstone: false };
+}
+
+export function mergeOfferBook(events, limit = 50) {
+  const newestRaw = new Map();
+  for (const ev of events || []) {
+    const slot = extractRawOfferSlot(ev);
+    if (!slot) continue;
+    const prev = newestRaw.get(slot.key);
+    if (!prev || slot.ts > prev.ts || (slot.ts === prev.ts && (slot.tombstone || !prev.tombstone))) {
+      newestRaw.set(slot.key, { ...slot, ev });
+    }
+  }
+  const active = [];
+  for (const { tombstone, ev } of newestRaw.values()) {
+    if (tombstone) continue;
+    const offer = parseOfferEvent(ev);
+    if (offer) active.push(offer);
+  }
+  return active
     .sort((a, b) => b.createdAt - a.createdAt || String(a.offerId).localeCompare(String(b.offerId)))
     .slice(0, Math.min(Math.max(1, Number(limit || 50)), 50));
 }

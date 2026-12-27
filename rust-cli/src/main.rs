@@ -1,9 +1,11 @@
 use monerosouk_cli::ceremony::{Peer, RoomSession};
 use monerosouk_cli::nostr::{
-    build_nip69_order_event, compute_bank_name_commitment, format_margin_sentence,
-    is_whole_round_fiat, now_unix_sec, parse_order_event, pubkey_from_sk_hex, rail_timing_summary,
-    random_hex, requires_named_payment_bucket, validate_mainnet_xmr_address, DEFAULT_RELAYS, TOR_RELAY,
-    DEFAULT_SENTINEL_PUBKEY, KIND_P2P_ORDER, OFFER_NAMESPACE, PROTOCOL_FEE_ADDRESS,
+    build_nip69_order_event, compute_bank_name_commitment, evaluate_version_policy,
+    format_margin_sentence, is_whole_round_fiat, merge_order_events, now_unix_sec,
+    pubkey_from_sk_hex, rail_timing_summary, random_hex, requires_named_payment_bucket,
+    validate_mainnet_xmr_address, BOOTSTRAP_OWNER_PUBKEY, CLI_VERSION, DEFAULT_RELAYS,
+    DEFAULT_SENTINEL_PUBKEY, KIND_P2P_ORDER, KIND_VERSION_POLICY, OFFER_NAMESPACE,
+    PROTOCOL_FEE_ADDRESS, TOR_RELAY, VERSION_POLICY_D,
 };
 use monerosouk_cli::nym::{derive_nostr_secret_hex, format_anon_nym};
 use monerosouk_cli::relay::{publish_event_to_relays, query_relays_once};
@@ -35,6 +37,36 @@ fn arg_val(args: &[String], flag: &str) -> Option<String> {
 }
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
+}
+fn wipe_string(s: String) {
+    let mut b = s.into_bytes();
+    for x in &mut b { *x = 0; }
+    std::hint::black_box(&b);
+}
+fn read_secret_arg(args: &[String], direct_flag: &str, file_flag: &str) -> Result<Option<String>, String> {
+    if let Some(p) = arg_val(args, file_flag) {
+        if p == "-" {
+            let mut buf = String::new();
+            io::stdin().read_line(&mut buf).map_err(|e| e.to_string())?;
+            return Ok(Some(buf.trim().to_string()));
+        }
+        let content = std::fs::read_to_string(&p).map_err(|e| format!("READ_SECRET_FILE_FAILED({file_flag}): {e}"))?;
+        return Ok(Some(content.trim().to_string()));
+    }
+    Ok(arg_val(args, direct_flag))
+}
+fn check_remote_version_gate(relays: &[String], tor: Option<&str>, timeout: Duration) -> Result<(), String> {
+    let filter = json!({
+        "kinds": [KIND_VERSION_POLICY],
+        "authors": [BOOTSTRAP_OWNER_PUBKEY],
+        "#d": [VERSION_POLICY_D],
+        "limit": 5
+    });
+    let evs = query_relays_once(relays, &filter, tor, timeout.min(Duration::from_secs(6)));
+    if let Some(reason) = evaluate_version_policy(&evs, CLI_VERSION, now_unix_sec()) {
+        return Err(reason);
+    }
+    Ok(())
 }
 fn relays_from(args: &[String]) -> Vec<String> {
     match arg_val(args, "--relay") {
@@ -179,7 +211,7 @@ fn print_manpage() {
     println!();
     println!("EXAMPLES");
     println!("    monerosouk --tor 127.0.0.1:9050 wizard");
-    println!("    monerosouk --tor 127.0.0.1:9050 pay-account add --rail \"SEPA Instant\" --currency EUR --holder \"JANE M DOE\" --details \"IBAN DE89...\" --ack-warning");
+    println!("    monerosouk --tor 127.0.0.1:9050 pay-account add --rail \"SEPA Instant\" --currency EUR --holder-file ./holder.txt --details-file ./iban.txt --ack-warning");
     println!("    monerosouk --tor 127.0.0.1:9050 book --currency EUR");
     println!("    monerosouk --tor 127.0.0.1:9050 take --order ORD-EUR-1A2B --amount 74.35 --rail \"SEPA Instant\" --address 85EV...");
 }
@@ -214,10 +246,18 @@ fn handle_pay_account(args: &[String], seed: &str) -> Result<(), String> {
             if named && !has_flag(args, "--ack-warning") {
                 return Err("NAME_WARNING_ACK_REQUIRED: Pass --ack-warning to confirm your saved name matches your bank/payment account (mismatching sender names block XMR release and risk deposit forfeiture).".into());
             }
-            let holder_raw = arg_val(args, "--holder").unwrap_or_default();
-            let details = arg_val(args, "--details").unwrap_or_default();
+            let holder_raw = match read_secret_arg(args, "--holder", "--holder-file")? {
+                Some(v) => v,
+                None if named && !has_flag(args, "--json") => prompt_line("Account holder name: ")?,
+                None => String::new(),
+            };
+            let details = match read_secret_arg(args, "--details", "--details-file")? {
+                Some(v) => v,
+                None if named && !has_flag(args, "--json") => prompt_line("Account details (IBAN / account / handle): ")?,
+                None => String::new(),
+            };
             if named && details.trim().len() < 3 {
-                return Err("PAYMENT_DETAILS_REQUIRED: Pass --details with your IBAN, account, or handle.".into());
+                return Err("PAYMENT_DETAILS_REQUIRED: Pass --details-file <PATH> (or --details) with your IBAN, account, or handle.".into());
             }
             let salt = format!("{}{}", &seed[0..32], random_hex(16)?);
             let (holder_norm, commit_hex) = if named || !holder_raw.trim().is_empty() {
@@ -239,6 +279,8 @@ fn handle_pay_account(args: &[String], seed: &str) -> Result<(), String> {
             };
             accounts.insert(0, rec.clone());
             write_secret_file(&path, &serde_json::to_string_pretty(&accounts).unwrap())?;
+            wipe_string(holder_raw);
+            wipe_string(details);
             if has_flag(args, "--json") {
                 println!("{}", serde_json::to_string(&rec).unwrap());
             } else {
@@ -257,13 +299,27 @@ fn handle_take(
     timeout: Duration,
 ) -> Result<(), String> {
     let order_id = arg_val(args, "--order").ok_or("MISSING --order <OFFER_ID>")?;
+    let maker_filter = arg_val(args, "--maker").map(|s| s.trim().to_ascii_lowercase());
+    let event_filter = arg_val(args, "--event").map(|s| s.trim().to_ascii_lowercase());
     let offline = has_flag(args, "--offline");
+    if !offline {
+        check_remote_version_gate(relays, tor, timeout)?;
+    }
     let matched = if offline {
         None
     } else {
         let filter = json!({ "kinds": [KIND_P2P_ORDER], "#t": [OFFER_NAMESPACE], "limit": 80 });
         let evs = query_relays_once(relays, &filter, tor, timeout);
-        evs.iter().filter_map(parse_order_event).find(|o| o.offer_id == order_id)
+        let merged = merge_order_events(&evs);
+        let hits: Vec<_> = merged.into_iter().filter(|o| {
+            o.offer_id == order_id
+                && maker_filter.as_ref().map(|m| o.pubkey.to_ascii_lowercase().starts_with(m)).unwrap_or(true)
+                && event_filter.as_ref().map(|e| o.id.eq_ignore_ascii_case(e)).unwrap_or(true)
+        }).collect();
+        if hits.len() > 1 {
+            return Err(format!("AMBIGUOUS_OFFER_ID: Multiple makers published '{}'; pass --maker <PUBKEY_PREFIX>.", sanitize_term(&order_id)));
+        }
+        hits.into_iter().next()
     };
 
     let rail = match arg_val(args, "--rail") {
@@ -341,17 +397,22 @@ fn handle_take(
     let room_pub = pubkey_from_sk_hex(&room_seed)?;
     let trade_id = format!("TRD-{}", random_hex(3)?.to_ascii_uppercase());
     let (timing_desc, arrival_sec, hold_sec) = rail_timing_summary(&rail);
+    let room_dir = acct_path.parent().map(PathBuf::from).unwrap_or_else(monerosouk_home).join("rooms");
+    let room_seed_file = room_dir.join(format!("{trade_id}.seed"));
+    write_secret_file(&room_seed_file, &format!("{room_seed}\n"))?;
+    let room_seed_path_str = room_seed_file.display().to_string();
 
     if has_flag(args, "--json") {
         println!("{}", json!({
             "tradeId": trade_id,
             "offerId": order_id,
+            "makerPubkey": matched.as_ref().map(|o| o.pubkey.clone()),
             "currency": currency,
             "amountFiat": amount,
             "rail": rail,
             "commitWindowMins": commit_window_mins,
             "receiveAddress": address.trim(),
-            "roomSeedHex": room_seed,
+            "roomSeedFile": room_seed_path_str,
             "roomPubHex": room_pub,
             "arbiterPubHex": DEFAULT_SENTINEL_PUBKEY,
             "arrivalWindowSec": arrival_sec,
@@ -364,7 +425,7 @@ fn handle_take(
         println!("+--------------------------------------------------------------------+");
         println!("Offer ID        : {}", sanitize_term(&order_id));
         if let Some(ref o) = matched {
-            println!("Counterparty    : {} ({})", sanitize_term(&o.maker_human_name), format_margin_sentence(o.margin_bps));
+            println!("Counterparty    : {} [{}] ({})", sanitize_term(&o.maker_human_name), &o.pubkey[..o.pubkey.len().min(12)], format_margin_sentence(o.margin_bps));
         }
         println!("Payment         : {:.2} {} via {}", amount, sanitize_term(&currency), sanitize_term(&rail));
         if let Some((holder, age_d)) = committed_holder {
@@ -374,8 +435,10 @@ fn handle_take(
         println!("Response Window : {} min", commit_window_mins);
         println!("Your XMR Wallet : {}...{}", &address.trim()[0..10], &address.trim()[address.trim().len()-6..]);
         println!("Room Public Key : {}", room_pub);
-        println!("Next Ceremony   : monerosouk dkg --trade {} --role 1 --room-seed {} --peers 1:{},2:<MAKER_ROOM_PUB>,3:<ARBITER_ROOM_PUB>", trade_id, room_seed, room_pub);
+        println!("Room Seed File  : {} (0600)", room_seed_path_str);
+        println!("Next Ceremony   : monerosouk dkg --trade {} --role 1 --room-seed-file {} --peers 1:{},2:<MAKER_ROOM_PUB>,3:<ARBITER_ROOM_PUB>", trade_id, room_seed_path_str, room_pub);
     }
+    wipe_string(room_seed);
     Ok(())
 }
 
@@ -401,7 +464,7 @@ fn run_wizard(args: &[String], relays: &[String], tor: Option<&str>, timeout: Du
                 filter["#f"] = json!([cur]);
             }
             let evs = query_relays_once(relays, &filter, tor, timeout);
-            let orders: Vec<_> = evs.iter().filter_map(parse_order_event).collect();
+            let orders = merge_order_events(&evs);
             if orders.is_empty() {
                 println!("No matching live offers found right now.");
                 return Ok(());
@@ -531,8 +594,7 @@ fn run() -> Result<(), String> {
             let mut filter = json!({ "kinds": [KIND_P2P_ORDER], "#t": [OFFER_NAMESPACE], "limit": 50 });
             if let Some(ref c) = cur { filter["#f"] = json!([c]); }
             let evs = query_relays_once(&relays, &filter, tor.as_deref(), timeout);
-            let mut orders: Vec<_> = evs.iter().filter_map(parse_order_event).collect();
-            orders.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            let orders = merge_order_events(&evs);
             if has_flag(&args, "--json") {
                 println!("{}", serde_json::to_string_pretty(&orders).unwrap());
             } else if orders.is_empty() {
@@ -541,15 +603,16 @@ fn run() -> Result<(), String> {
                 for o in orders {
                     let rails_clean: Vec<String> = o.rails.iter().map(|r| sanitize_term(r)).collect();
                     let action = if o.side.contains("BUY") { "SELL XMR" } else { "BUY XMR" };
-                    println!("{} | {} | {} {}-{} ({}) | {}% deposit | [{}] | {}",
-                        sanitize_term(&o.offer_id), action, sanitize_term(&o.currency),
+                    println!("{} | maker:{} | {} | {} {}-{} ({}) | {}% deposit | [{}] | {}",
+                        sanitize_term(&o.offer_id), &o.pubkey[..o.pubkey.len().min(12)], action, sanitize_term(&o.currency),
                         o.amount_min, o.amount_max, format_margin_sentence(o.margin_bps),
                         o.deposit_bps / 100, rails_clean.join(", "), sanitize_term(&o.maker_human_name));
                 }
             }
         }
         "post" => {
-            let seed = load_or_create_seed(arg_val(&args, "--vault"), arg_val(&args, "--seed"))?;
+            check_remote_version_gate(&relays, tor.as_deref(), timeout)?;
+            let seed = load_or_create_seed(arg_val(&args, "--vault"), read_secret_arg(&args, "--seed", "--seed-file")?)?;
             let sk = derive_nostr_secret_hex(&seed)?;
             let offer_id = arg_val(&args, "--order").unwrap_or_else(|| format!("CLI-{}", random_hex(4).unwrap().to_uppercase()));
             let side = arg_val(&args, "--side").unwrap_or_else(|| "sell".into());
@@ -571,11 +634,12 @@ fn run() -> Result<(), String> {
         "dkg" => {
             let trade = arg_val(&args, "--trade").ok_or("MISSING --trade")?;
             let role: u16 = arg_val(&args, "--role").ok_or("MISSING --role")?.parse().map_err(|_| "BAD --role")?;
-            let seed = arg_val(&args, "--room-seed").ok_or("MISSING --room-seed")?;
+            let seed = read_secret_arg(&args, "--room-seed", "--room-seed-file")?.ok_or("MISSING --room-seed-file")?;
             let peers = parse_peers(&arg_val(&args, "--peers").ok_or("MISSING --peers")?)?;
             let digest = arg_val(&args, "--contract-digest").unwrap_or_default();
             let mut room = RoomSession::connect_relays(&trade, role, &seed, peers, &relays, tor.as_deref())?;
             let res = room.run_dkg(&digest, timeout)?;
+            wipe_string(seed);
             println!("{}", serde_json::to_string(&res).unwrap());
         }
         "escrow-sign" => {
@@ -584,9 +648,9 @@ fn run() -> Result<(), String> {
             let coal_s = arg_val(&args, "--coalition").ok_or("MISSING --coalition")?;
             let coal: Vec<u16> = coal_s.split(',').map(|s| s.parse::<u16>().map_err(|_| "BAD_COAL")).collect::<Result<_, _>>()?;
             if coal.len() != 2 { return Err("BAD_COALITION".into()); }
-            let seed = arg_val(&args, "--room-seed").ok_or("MISSING --room-seed")?;
+            let seed = read_secret_arg(&args, "--room-seed", "--room-seed-file")?.ok_or("MISSING --room-seed-file")?;
             let peers = parse_peers(&arg_val(&args, "--peers").ok_or("MISSING --peers")?)?;
-            let keys = arg_val(&args, "--keys").ok_or("MISSING --keys")?;
+            let keys = read_secret_arg(&args, "--keys", "--keys-file")?.ok_or("MISSING --keys-file")?;
             let dep_addr = arg_val(&args, "--deposit-addr").ok_or("MISSING --deposit-addr")?;
             let primary = arg_val(&args, "--primary").ok_or("MISSING --primary")?;
             let secondary = arg_val(&args, "--secondary").unwrap_or_default();
@@ -595,9 +659,15 @@ fn run() -> Result<(), String> {
             let fee_bps: u32 = arg_val(&args, "--fee-bps").and_then(|s| s.parse().ok()).unwrap_or(100);
             let fee_base: u64 = arg_val(&args, "--fee-base").and_then(|s| s.parse().ok()).unwrap_or(0);
             let inputs = arg_val(&args, "--inputs").ok_or("MISSING --inputs")?;
-            let ovk = arg_val(&args, "--ovk").unwrap_or_else(|| random_hex(32).unwrap());
+            let ovk = match read_secret_arg(&args, "--ovk", "--ovk-file")? {
+                Some(v) => v,
+                None => random_hex(32)?,
+            };
             let mut room = RoomSession::connect_relays(&trade, role, &seed, peers, &relays, tor.as_deref())?;
             let res = room.run_escrow_sign([coal[0], coal[1]], &keys, &dep_addr, &primary, &secondary, sec_amt, &fee_addr, fee_bps, fee_base, &inputs, &ovk, timeout)?;
+            wipe_string(seed);
+            wipe_string(keys);
+            wipe_string(ovk);
             println!("{}", serde_json::to_string(&res).unwrap());
         }
         "tui" => {
@@ -607,7 +677,7 @@ fn run() -> Result<(), String> {
                 let mut f = json!({ "kinds": [KIND_P2P_ORDER], "#t": [OFFER_NAMESPACE], "limit": 50 });
                 if let Some(ref c) = filter_cur { f["#f"] = json!([c]); }
                 let evs = query_relays_once(&relays, &f, tor.as_deref(), Duration::from_secs(6));
-                let orders: Vec<_> = evs.iter().filter_map(parse_order_event).collect();
+                let orders = merge_order_events(&evs);
                 println!("--- Live Verified Offers ({}) [c <CUR> | r refresh | q quit] ---", orders.len());
                 for o in &orders {
                     let rails_clean: Vec<String> = o.rails.iter().map(|r| sanitize_term(r)).collect();

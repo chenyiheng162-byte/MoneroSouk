@@ -185,6 +185,7 @@ export async function startArbiterSentinel({
   }
 
   const senderActiveDkgs = new Map();
+  const partyActiveDkgs = new Map();
   function checkPartyRateLimit(partyKey, maxPerWindow = 8) {
     const now = Date.now();
     for (const [k, rec] of partyInviteWindow.entries()) {
@@ -226,6 +227,13 @@ export async function startArbiterSentinel({
       if (alertedTrades.has(t.tradeId)) continue;
       removeTradeRecord(t);
     }
+    if (trades.size >= maxStoredTrades) {
+      for (const t of ordered) {
+        if (trades.size < maxStoredTrades) break;
+        alertedTrades.delete(t.tradeId);
+        removeTradeRecord(t);
+      }
+    }
   }
 
   for (const name of fs.readdirSync(tradesDir)) {
@@ -266,42 +274,57 @@ export async function startArbiterSentinel({
     if (activeDkgs >= maxConcurrentDkgs) return;
     const sender = String((ev && ev.pubkey) || "").toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(sender)) return;
+    const senderBusy = senderActiveDkgs.get(sender) || 0;
+    if (senderBusy >= 2) return;
+
+    let check;
+    try {
+      check = await verifyAnyTradeContract({
+        contract: msg.contract,
+        signatures: msg.contractSignatures,
+        signer
+      });
+    } catch (_) {
+      return;
+    }
+    const contract = check.contract;
+    if (contract.tradeId !== tradeId || contract.arbiterNostrPub !== pubHex) return;
+    if (contract.protocolFeeAddress !== MAINNET_FEE_ADDRESS || contract.arbiterFeeAddress !== feeAddress) return;
+    if (contract.buyerNostrPub === contract.sellerNostrPub || contract.buyerRoomPubHex === contract.sellerRoomPubHex) return;
+    const allowedSenders = [
+      contract.buyerRoomPubHex,
+      contract.sellerRoomPubHex,
+      contract.buyerNostrPub,
+      contract.sellerNostrPub
+    ].map((x) => String(x || "").toLowerCase());
+    if (!allowedSenders.includes(sender)) return;
+
+    const isKnownParty = [...trades.values()].some(
+      (t) => t.contract?.buyerNostrPub === contract.buyerNostrPub
+        || t.contract?.sellerNostrPub === contract.buyerNostrPub
+        || t.contract?.buyerNostrPub === contract.sellerNostrPub
+        || t.contract?.sellerNostrPub === contract.sellerNostrPub
+    );
+    const freshCap = maxConcurrentDkgs > 1 ? maxConcurrentDkgs - 1 : 1;
+    if (!isKnownParty && activeDkgs >= freshCap) return;
+    if ((partyActiveDkgs.get(contract.buyerNostrPub) || 0) >= 1 || (partyActiveDkgs.get(contract.sellerNostrPub) || 0) >= 1) return;
+
     const nowAdm = Date.now();
     globalInviteTimes = globalInviteTimes.filter((t) => nowAdm - t < 60000);
     if (globalInviteTimes.length >= maxGlobalInvitesPerMin) return;
-    const senderBusy = senderActiveDkgs.get(sender) || 0;
-    if (senderBusy >= 2 || !checkPartyRateLimit(`sender:${sender}`, 6)) return;
+    if (!checkPartyRateLimit(`sender:${sender}`, 6) || !checkPartyRateLimit(contract.buyerNostrPub) || !checkPartyRateLimit(contract.sellerNostrPub)) {
+      return;
+    }
     globalInviteTimes.push(nowAdm);
 
     inflight.add(tradeId);
     activeDkgs += 1;
     senderActiveDkgs.set(sender, senderBusy + 1);
+    partyActiveDkgs.set(contract.buyerNostrPub, (partyActiveDkgs.get(contract.buyerNostrPub) || 0) + 1);
+    partyActiveDkgs.set(contract.sellerNostrPub, (partyActiveDkgs.get(contract.sellerNostrPub) || 0) + 1);
     try {
-      const check = await verifyAnyTradeContract({
-        contract: msg.contract,
-        signatures: msg.contractSignatures,
-        signer
-      });
-      const contract = check.contract;
-      const allowedSenders = [
-        contract.buyerRoomPubHex,
-        contract.sellerRoomPubHex,
-        contract.buyerNostrPub,
-        contract.sellerNostrPub
-      ].map((x) => String(x || "").toLowerCase());
-      if (!allowedSenders.includes(sender)) throw new Error("INVITE_SENDER_NOT_CONTRACT_PARTY");
-      if (contract.buyerNostrPub === contract.sellerNostrPub || contract.buyerRoomPubHex === contract.sellerRoomPubHex) {
-        throw new Error("INVITE_SELF_TRADE_REJECTED");
-      }
-      if (!checkPartyRateLimit(contract.buyerNostrPub) || !checkPartyRateLimit(contract.sellerNostrPub)) {
-        throw new Error("INVITE_PARTY_RATE_LIMITED");
-      }
       evictStaleTradesIfNeeded(`${contract.buyerNostrPub}:${contract.sellerNostrPub}`);
       if (trades.size >= maxStoredTrades) throw new Error("SENTINEL_STORE_FULL");
-      if (contract.tradeId !== tradeId) throw new Error("INVITE_TRADE_ID_MISMATCH");
-      if (contract.arbiterNostrPub !== pubHex) throw new Error("INVITE_WRONG_ARBITER");
-      if (contract.protocolFeeAddress !== MAINNET_FEE_ADDRESS) throw new Error("INVITE_BAD_PROTOCOL_FEE");
-      if (contract.arbiterFeeAddress !== feeAddress) throw new Error("INVITE_FEE_ADDRESS_MISMATCH");
 
       const roomSeedHex = await deriveDeterministicRoomSeed(tradeId);
       const roomPubHex = String((await signer("SECP_XONLY_PUB", { skHex: roomSeedHex })).pubHex).toLowerCase();
@@ -350,8 +373,8 @@ export async function startArbiterSentinel({
         new Promise((_, rej) => { dkgTimer = setTimeout(() => rej(new Error("SENTINEL_DKG_TIMEOUT")), dkgTimeoutMs); })
       ]).finally(() => {
         if (dkgTimer) clearTimeout(dkgTimer);
+        try { ceremony.detach(); } catch (_) {}
       });
-      ceremony.detach();
       const record = {
         tradeId,
         createdAt: Math.floor(Date.now() / 1000),
@@ -376,6 +399,11 @@ export async function startArbiterSentinel({
       const rem = (senderActiveDkgs.get(sender) || 1) - 1;
       if (rem <= 0) senderActiveDkgs.delete(sender);
       else senderActiveDkgs.set(sender, rem);
+      for (const pk of [contract.buyerNostrPub, contract.sellerNostrPub]) {
+        const pr = (partyActiveDkgs.get(pk) || 1) - 1;
+        if (pr <= 0) partyActiveDkgs.delete(pk);
+        else partyActiveDkgs.set(pk, pr);
+      }
     }
   }
 

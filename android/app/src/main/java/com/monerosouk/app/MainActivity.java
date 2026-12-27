@@ -113,7 +113,6 @@ public class MainActivity extends Activity {
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
                 .build();
 
-        applySavedProxy();
         webView.addJavascriptInterface(new AndroidBridge(), "MoneroSoukAndroid");
 
         webView.setWebViewClient(new WebViewClient() {
@@ -194,11 +193,14 @@ public class MainActivity extends Activity {
         TradeGuardService.ensureChannels(this);
         captureTradeIntent(getIntent());
 
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState);
-        } else {
-            webView.loadUrl(START_URL);
-        }
+        Runnable bootWebView = () -> {
+            if (savedInstanceState != null) {
+                webView.restoreState(savedInstanceState);
+            } else {
+                webView.loadUrl(START_URL);
+            }
+        };
+        applySavedProxy(bootWebView);
     }
 
     @Override
@@ -319,17 +321,32 @@ public class MainActivity extends Activity {
     }
 
     private void applySavedProxy() {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return;
+        applySavedProxy(null);
+    }
+
+    private void applySavedProxy(Runnable onReady) {
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         String proxyUri = prefs.getString(KEY_TOR_PROXY, "");
-        if (proxyUri != null && !proxyUri.isEmpty()) {
+        boolean wantProxy = proxyUri != null && !proxyUri.isEmpty();
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            if (wantProxy) {
+                if (webView != null) {
+                    webView.loadData("<!DOCTYPE html><html><body style=\"background:#111;color:#eee;font-family:sans-serif;padding:24px\"><h3>Tor proxy unavailable</h3><p>WebView PROXY_OVERRIDE is not supported on this device. Refusing clearnet fallback.</p></body></html>", "text/html", "utf-8");
+                }
+                return;
+            }
+            if (onReady != null) onReady.run();
+            return;
+        }
+        Runnable done = () -> { if (onReady != null) onReady.run(); };
+        if (wantProxy) {
             ProxyConfig cfg = new ProxyConfig.Builder()
                     .addProxyRule(proxyUri)
                     .addBypassRule(APP_HOST)
                     .build();
-            ProxyController.getInstance().setProxyOverride(cfg, mainExecutor, () -> {});
+            ProxyController.getInstance().setProxyOverride(cfg, mainExecutor, done);
         } else {
-            ProxyController.getInstance().clearProxyOverride(mainExecutor, () -> {});
+            ProxyController.getInstance().clearProxyOverride(mainExecutor, done);
         }
     }
 

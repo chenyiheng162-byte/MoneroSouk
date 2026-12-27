@@ -42,11 +42,12 @@ export function selectSpotPrice(responses = [], { referencePrice = null } = {}) 
   const band = 1 + PRICE_BAND_BPS / 10_000;
   if (valid.length === 1) {
     const ref = validPrice(referencePrice);
-    if (ref != null) {
-      const ratio = valid[0].price > ref ? valid[0].price / ref : ref / valid[0].price;
-      if (ratio > band) {
-        return { ok: false, reason: "SINGLE_FEED_OUT_OF_BAND", responses: valid };
-      }
+    if (ref == null) {
+      return { ok: false, reason: "SINGLE_FEED_UNANCHORED", responses: valid };
+    }
+    const ratio = valid[0].price > ref ? valid[0].price / ref : ref / valid[0].price;
+    if (ratio > band) {
+      return { ok: false, reason: "SINGLE_FEED_OUT_OF_BAND", responses: valid };
     }
     return { ok: true, price: valid[0].price, sources: [valid[0].source], method: "single", responses: valid };
   }
@@ -176,10 +177,10 @@ export function rateForCurrency(oracle, currency) {
   };
 }
 
-let cache = { at: -Infinity, value: null, promise: null };
+let cache = { at: -Infinity, value: null, promise: null, anchorPrice: null, anchorAt: -Infinity };
 
 export function resetPriceOracleCache() {
-  cache = { at: -Infinity, value: null, promise: null };
+  cache = { at: -Infinity, value: null, promise: null, anchorPrice: null, anchorAt: -Infinity };
 }
 
 export async function getPriceOracle({ fetchImpl = globalThis.fetch, now = Date.now(), force = false } = {}) {
@@ -188,9 +189,11 @@ export async function getPriceOracle({ fetchImpl = globalThis.fetch, now = Date.
     return { ...cache.value, cached: true };
   }
   if (!force && cache.promise) return cache.promise;
-  const prevRef = cache.value && cache.value.ok ? cache.value.xmrUsd : null;
+  const prevRef = cache.anchorPrice != null && stamp - cache.anchorAt < 86_400_000 ? cache.anchorPrice : null;
   const p = fetchPriceOracle({ fetchImpl, now: stamp, referencePrice: prevRef }).then((value) => {
-    cache = { at: stamp, value, promise: null };
+    const nextAnchor = value && value.ok && value.method === "median" ? value.xmrUsd : cache.anchorPrice;
+    const nextAnchorAt = value && value.ok && value.method === "median" ? stamp : cache.anchorAt;
+    cache = { at: stamp, value, promise: null, anchorPrice: nextAnchor, anchorAt: nextAnchorAt };
     return value;
   }).catch((err) => {
     const value = {
@@ -203,7 +206,7 @@ export async function getPriceOracle({ fetchImpl = globalThis.fetch, now = Date.
       timestamp: new Date(stamp).toISOString(),
       ts: stamp
     };
-    cache = { at: stamp, value, promise: null };
+    cache = { at: stamp, value, promise: null, anchorPrice: cache.anchorPrice, anchorAt: cache.anchorAt };
     return value;
   });
   cache.promise = p;

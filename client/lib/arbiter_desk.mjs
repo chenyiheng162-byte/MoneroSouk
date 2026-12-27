@@ -734,6 +734,10 @@ export async function completeAndRunLiveDkg({
   const localNostr = String(nostrPubHex).toLowerCase();
   const expectedLocalNostr = localRole === 1 ? contract.buyerNostrPub : contract.sellerNostrPub;
   if (expectedLocalNostr !== localNostr) throw new Error("CONTRACT_LOCAL_IDENTITY_MISMATCH");
+  const peerNostr = localRole === 1 ? contract.sellerNostrPub : contract.buyerNostrPub;
+  if (activeTrade.counterpartyPubHex && peerNostr !== String(activeTrade.counterpartyPubHex).toLowerCase()) {
+    throw new Error("CONTRACT_COUNTERPARTY_MISMATCH");
+  }
   if (activeTrade.tradeId && contract.tradeId !== String(activeTrade.tradeId)) {
     throw new Error("CONTRACT_TRADE_ID_MISMATCH");
   }
@@ -756,10 +760,13 @@ export async function completeAndRunLiveDkg({
   if (activeTrade.principalPiconero && contract.amountAtomic !== String(activeTrade.principalPiconero)) {
     throw new Error("CONTRACT_AMOUNT_MISMATCH");
   }
-  if (activeTrade.depositBps != null && isDualDepositContract(contract) && Number(contract.depositBps) !== Number(activeTrade.depositBps)) {
+  if ((activeTrade.depositBps != null || activeTrade.isTier0 != null) && !isDualDepositContract(contract)) {
+    throw new Error("CONTRACT_DOWNGRADE_REJECTED");
+  }
+  if (activeTrade.depositBps != null && Number(contract.depositBps) !== Number(activeTrade.depositBps)) {
     throw new Error("CONTRACT_DEPOSIT_BPS_MISMATCH");
   }
-  if (activeTrade.isTier0 != null && isDualDepositContract(contract) && Boolean(contract.isTier0) !== Boolean(activeTrade.isTier0)) {
+  if (activeTrade.isTier0 != null && Boolean(contract.isTier0) !== Boolean(activeTrade.isTier0)) {
     throw new Error("CONTRACT_TIER0_MISMATCH");
   }
   if (activeTrade.winMins != null && Number(contract.paymentWindowSec) !== Math.max(60, Number(activeTrade.winMins) * 60)) {
@@ -767,6 +774,11 @@ export async function completeAndRunLiveDkg({
   }
   signatures = { ...packet.signatures };
   const digestHex = await anyTradeContractDigestHex(contract);
+  const peerRoleKey = localRole === 1 ? "seller" : "buyer";
+  const peerSig = String(signatures[peerRoleKey] || "").toLowerCase();
+  if (!/^[0-9a-f]{128}$/.test(peerSig)) throw new Error("CONTRACT_MISSING_COUNTERPARTY_SIG");
+  const peerOk = await signer("BIP340_VERIFY", { pubHex: peerNostr, msgHex: digestHex, sigHex: peerSig });
+  if (!peerOk || !peerOk.valid) throw new Error("CONTRACT_BAD_COUNTERPARTY_SIG");
   const addedSecondSig = !signatures[roleKey];
   if (addedSecondSig) {
     signatures[roleKey] = await signDigest(digestHex);
@@ -1434,13 +1446,6 @@ export async function mountArbiterDesk({
     const nowAdm = Date.now();
     desk.globalInviteTimes = (desk.globalInviteTimes || []).filter((t) => nowAdm - t < 60000);
     if (desk.globalInviteTimes.length >= 16) return;
-    desk.globalInviteTimes.push(nowAdm);
-    if (desk.trades.size >= 64) {
-      for (const [oldId] of desk.trades) {
-        if (!desk.tickets.has(oldId)) { desk.trades.delete(oldId); break; }
-      }
-      if (desk.trades.size >= 64) return;
-    }
     const sender = String((ev && ev.pubkey) || "").toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(sender)) return;
     const nowPre = Date.now();
@@ -1493,8 +1498,20 @@ export async function mountArbiterDesk({
       const expectedFeeAddr = (typeof getArbiterFeeAddress === "function" ? String(getArbiterFeeAddress() || "").trim() : "") || MAINNET_FEE_ADDRESS;
       if (contract.arbiterFeeAddress !== expectedFeeAddr) throw new Error("INVITE_FEE_ADDRESS_MISMATCH");
       if (desk.trades.has(tradeId)) return;
+      if (desk.trades.size >= 64) {
+        for (const [oldId, oldRec] of desk.trades) {
+          if (oldRec?.persisted && !desk.tickets.has(oldId)) {
+            desk.trades.delete(oldId);
+            break;
+          }
+        }
+        if (desk.trades.size >= 64) return;
+      }
+      desk.globalInviteTimes.push(Date.now());
       const trade = {
         tradeId,
+        createdAtMs: Date.now(),
+        persisted: false,
         initiator: ev.pubkey,
         contract,
         contractSignatures: msg.contractSignatures,
@@ -1549,6 +1566,9 @@ export async function mountArbiterDesk({
           ceremony.runDkg(),
           new Promise((_, rej) => { dkgTimer = setTimeout(() => rej(new Error("ARBITER_DKG_TIMEOUT")), 30000); })
         ]);
+      } catch (dkgErr) {
+        try { ceremony.detach(); } catch (_) {}
+        throw dkgErr;
       } finally {
         if (dkgTimer) clearTimeout(dkgTimer);
       }
@@ -1556,6 +1576,7 @@ export async function mountArbiterDesk({
       trade.depositAddress = ceremony.depositAddress;
       trade.keysHex = ceremony.keysHex;
       await persistEncryptedShare(authSigner, ceremony, trade);
+      trade.persisted = true;
       trade.status = deskTr("arbiter_desk_dkg_stored", "Slot #3 share stored encrypted in IndexedDB");
       desk.status = `${deskTr("arbiter_desk_finalized", "Slot #3 DKG finalized")}: ${ceremony.depositAddress}`;
       render();

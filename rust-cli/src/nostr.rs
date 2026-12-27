@@ -11,6 +11,10 @@ use crate::nym::format_anon_nym;
 pub const OFFER_NAMESPACE: &str = "monerosouk-v1";
 pub const KIND_P2P_ORDER: u32 = 38383;
 pub const KIND_GIFT_WRAP: u32 = 1059;
+pub const KIND_VERSION_POLICY: u32 = 30078;
+pub const VERSION_POLICY_D: &str = "monerosouk-v1:version-policy";
+pub const CLI_VERSION: &str = "0.3.0-beta.3";
+pub const MAX_VERSION_POLICY_AGE_SEC: u64 = 90 * 86400;
 pub const BOOTSTRAP_OWNER_PUBKEY: &str =
     "89ccea93718c9cfd21fc56f3037f6892b30467030ba7f1e085651f1bdf4e00b7";
 pub const PROTOCOL_FEE_ADDRESS: &str =
@@ -393,4 +397,103 @@ pub fn parse_order_event(ev: &NostrEvent) -> Option<OrderSummary> {
         deposit_bps: deposit_bps.clamp(1500, 3000), allow_tier0, operating_hours,
         arbiter_pub_hex: DEFAULT_SENTINEL_PUBKEY.into(),
     })
+}
+
+fn parse_semver_parts(v: &str) -> Option<(u64, u64, u64, i64)> {
+    let s = v.trim().strip_prefix('v').unwrap_or(v.trim());
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
+    let mut parts = core.split('.');
+    let maj: u64 = parts.next()?.parse().ok()?;
+    let min: u64 = parts.next()?.parse().ok()?;
+    let pat: u64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() { return None; }
+    let pre_rank = match pre {
+        None => i64::MAX,
+        Some(p) => {
+            if let Some(n) = p.strip_prefix("beta.").and_then(|x| x.parse::<i64>().ok()) {
+                1000 + n
+            } else if let Some(n) = p.strip_prefix("rc.").and_then(|x| x.parse::<i64>().ok()) {
+                2000 + n
+            } else if let Some(n) = p.strip_prefix("alpha.").and_then(|x| x.parse::<i64>().ok()) {
+                n
+            } else {
+                return None;
+            }
+        }
+    };
+    Some((maj, min, pat, pre_rank))
+}
+
+pub fn evaluate_version_policy(events: &[NostrEvent], current_version: &str, now_sec: u64) -> Option<String> {
+    let cur = parse_semver_parts(current_version)?;
+    let max_ts = now_sec.saturating_add(600);
+    let min_ts = now_sec.saturating_sub(MAX_VERSION_POLICY_AGE_SEC);
+    let mut newest: Option<(&NostrEvent, Value)> = None;
+    for ev in events {
+        if ev.kind != KIND_VERSION_POLICY || !ev.pubkey.eq_ignore_ascii_case(BOOTSTRAP_OWNER_PUBKEY) {
+            continue;
+        }
+        if ev.created_at == 0 || ev.created_at > max_ts || ev.created_at < min_ts {
+            continue;
+        }
+        if tag_val(&ev.tags, "d").and_then(|t| t.get(1)).map(String::as_str) != Some(VERSION_POLICY_D) {
+            continue;
+        }
+        if let Some(exp) = tag_val(&ev.tags, "expiration").and_then(|t| t.get(1)).and_then(|s| s.parse::<u64>().ok()) {
+            if exp > 0 && exp <= now_sec { continue; }
+        }
+        let Ok(body) = serde_json::from_str::<Value>(&ev.content) else { continue; };
+        if let Some(exp) = body.get("expiresAt").and_then(Value::as_u64) {
+            if exp > 0 && exp <= now_sec { continue; }
+        }
+        if !verify_event(ev) { continue; }
+        if newest.as_ref().map(|(p, _)| ev.created_at > p.created_at).unwrap_or(true) {
+            newest = Some((ev, body));
+        }
+    }
+    let (_, body) = newest?;
+    let min_v_str = body.get("minAllowedVersion").and_then(Value::as_str).unwrap_or(current_version);
+    let min_v = parse_semver_parts(min_v_str)?;
+    let halt = body.get("haltNewTrades").and_then(Value::as_bool).unwrap_or(false);
+    if halt || cur < min_v {
+        let msg = body.get("alertText").and_then(Value::as_str).unwrap_or("").trim();
+        if !msg.is_empty() {
+            return Some(format!("VERSION_GATE_BLOCKED: {msg}"));
+        }
+        return Some(format!("VERSION_GATE_BLOCKED: Update to v{min_v_str} or newer before starting new trades."));
+    }
+    None
+}
+
+pub fn merge_order_events(events: &[NostrEvent]) -> Vec<OrderSummary> {
+    use std::collections::HashMap;
+    let mut newest: HashMap<(String, String), (&NostrEvent, bool)> = HashMap::new();
+    for ev in events {
+        if ev.kind != KIND_P2P_ORDER || !verify_event(ev) { continue; }
+        if tag_val(&ev.tags, "t").and_then(|t| t.get(1)).map(String::as_str) != Some(OFFER_NAMESPACE) { continue; }
+        if tag_val(&ev.tags, "z").and_then(|t| t.get(1)).map(String::as_str) != Some("order") { continue; }
+        let body: Value = serde_json::from_str(&ev.content).unwrap_or(Value::Null);
+        let d_raw = tag_val(&ev.tags, "d").and_then(|t| t.get(1)).map(String::as_str).unwrap_or("");
+        let offer_id = body.get("offerId").and_then(Value::as_str).map(String::from)
+            .unwrap_or_else(|| d_raw.trim_start_matches("monerosouk-v1:order:").to_string());
+        if offer_id.is_empty() { continue; }
+        let status = tag_val(&ev.tags, "s").and_then(|t| t.get(1)).map(String::as_str)
+            .or_else(|| body.get("status").and_then(Value::as_str))
+            .unwrap_or("pending");
+        let tombstone = matches!(status.to_ascii_lowercase().as_str(), "canceled" | "cancelled" | "completed");
+        let key = (ev.pubkey.to_ascii_lowercase(), offer_id);
+        match newest.get(&key) {
+            Some((prev, prev_tomb)) if prev.created_at > ev.created_at || (prev.created_at == ev.created_at && *prev_tomb && !tombstone) => {}
+            _ => { newest.insert(key, (ev, tombstone)); }
+        }
+    }
+    let mut out: Vec<OrderSummary> = newest.into_values()
+        .filter(|(_, tomb)| !*tomb)
+        .filter_map(|(ev, _)| parse_order_event(ev))
+        .collect();
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.offer_id.cmp(&b.offer_id)));
+    out
 }
