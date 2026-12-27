@@ -25,23 +25,23 @@ RepoType: git
 Repo: https://github.com/expatri0tic/MoneroSouk.git
 
 Builds:
-  - versionName: 0.3.0-beta.1
-    versionCode: 30001
-    commit: v0.3.0-beta.1
+  - versionName: 0.3.0-beta.2
+    versionCode: 30002
+    commit: v0.3.0-beta.2
     subdir: android/app
     sudo:
       - apt-get update
       - apt-get install -y --no-install-recommends rustup build-essential pkg-config
     prebuild:
       - rm -f ../../client/monero_2of3.wasm
-      - rustup default 1.85.0
+      - rustup default 1.100.1
       - rustup target add wasm32-unknown-unknown
-      - (cd ../../rust-signer && RUSTFLAGS="--remap-path-prefix=$HOME=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" cargo build --release --target wasm32-unknown-unknown --features no-precomputed && cp target/wasm32-unknown-unknown/release/xmr_counter_wasm_signer.wasm ../client/monero_2of3.wasm)
+      - (cd ../../rust-signer && REPO_ROOT="$(cd .. && pwd)" && SYSROOT="$(rustc --print sysroot)" && CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}" && RUSTFLAGS="--remap-path-prefix=${HOME}=/src --remap-path-prefix=${SYSROOT}=/rustlib --remap-path-prefix=${CARGO_DIR}=/cargo --remap-path-prefix=${REPO_ROOT}=/workspace" cargo build --locked --release --target wasm32-unknown-unknown && cp target/wasm32-unknown-unknown/release/xmr_counter_wasm_signer.wasm ../client/monero_2of3.wasm)
     gradle:
       - yes
 
 AllowedAPKSigningKeys: 2f416fd059f8bc1a3ce42e84a05b4db0057fba6882db39335b09ae9a3468b458
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$
-CurrentVersion: 0.3.0-beta.1
-CurrentVersionCode: 30001
+CurrentVersion: 0.3.0-beta.2
+CurrentVersionCode: 30002

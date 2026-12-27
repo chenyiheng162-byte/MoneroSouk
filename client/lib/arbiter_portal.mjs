@@ -423,7 +423,9 @@ async function loadOwnerData(ctx) {
         if (!verify || !(await verify(ev))) continue;
         const plain = await portalState.signer.nip44Decrypt(ev.pubkey, ev.content);
         const packet = applicationFromPayload(plain);
-        if (packet) incoming.push({ event: ev, packet });
+        if (packet && String(packet.applicantPubkey || "").toLowerCase() === String(ev.pubkey || "").toLowerCase()) {
+          incoming.push({ event: ev, packet });
+        }
       } catch (_) {}
     }
     portalState.ownerApps = incoming;
@@ -446,6 +448,7 @@ function ownerPanel(ctx) {
       el("strong", {}, packet.handle),
       el("div", { class: "sub mono", dir: "ltr", text: packet.applicantPubkey }),
       el("div", { class: "sub", text: packet.npub || packet.contact?.matrix || "" }),
+      el("div", { class: "sub", text: `PGP: ${packet.pgpFingerprint ? String(packet.pgpFingerprint).slice(0, 24) : "not provided"} · proof: ${packet.pgpProofUrl || "none"}` }),
       approved
         ? el("span", { class: "badge", text: tr("arbiter_approved", "Approved") })
         : el("button", {

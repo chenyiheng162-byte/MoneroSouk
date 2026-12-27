@@ -27,6 +27,7 @@ jobs:
           mkdir -p _site/app
           cp -R site/. _site/
           cp -R client/. _site/app/
+          rm -f _site/_headers _site/app/_headers
           cp -f SHA256SUMS.json _site/SHA256SUMS.json
           if [ -f SHA256SUMS.json.asc ]; then
             cp -f SHA256SUMS.json.asc _site/SHA256SUMS.json.asc

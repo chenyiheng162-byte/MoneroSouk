@@ -2,7 +2,7 @@ use monerosouk_cli::ceremony::{Peer, RoomSession};
 use monerosouk_cli::nostr::{
     build_nip69_order_event, compute_bank_name_commitment, format_margin_sentence,
     is_whole_round_fiat, now_unix_sec, parse_order_event, pubkey_from_sk_hex, rail_timing_summary,
-    random_hex, requires_named_payment_bucket, validate_mainnet_xmr_address, DEFAULT_RELAYS,
+    random_hex, requires_named_payment_bucket, validate_mainnet_xmr_address, DEFAULT_RELAYS, TOR_RELAY,
     DEFAULT_SENTINEL_PUBKEY, KIND_P2P_ORDER, OFFER_NAMESPACE, PROTOCOL_FEE_ADDRESS,
 };
 use monerosouk_cli::nym::{derive_nostr_secret_hex, format_anon_nym};
@@ -39,7 +39,13 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 fn relays_from(args: &[String]) -> Vec<String> {
     match arg_val(args, "--relay") {
         Some(r) => r.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
-        None => DEFAULT_RELAYS.iter().map(|s| s.to_string()).collect(),
+        None => {
+            let mut relays: Vec<String> = DEFAULT_RELAYS.iter().map(|s| s.to_string()).collect();
+            if has_flag(args, "--tor") {
+                relays.insert(0, TOR_RELAY.to_string());
+            }
+            relays
+        }
     }
 }
 fn parse_peers(spec: &str) -> Result<Vec<Peer>, String> {
@@ -113,7 +119,7 @@ fn prompt_line(prompt: &str) -> Result<String, String> {
 }
 
 fn print_help() {
-    println!("monerosouk v0.3.0-beta.1 - Non-custodial 2-of-3 Monero P2P Terminal Client");
+    println!("monerosouk v0.3.0-beta.2 - Non-custodial 2-of-3 Monero P2P Terminal Client");
     println!();
     println!("START HERE (GUIDED ONE-STEP-AT-A-TIME FLOW):");
     println!("  monerosouk --tor 127.0.0.1:9050 wizard");
@@ -164,8 +170,12 @@ fn print_manpage() {
     println!("    2. Two-Stage Timers: Standard bank rails use a 5-day arrival timer (1 hour");
     println!("       for SEPA Instant). Once the seller confirms funds received, a separate");
     println!("       4-day hold timer runs to guard against bank clawbacks.");
-    println!("    3. First-Trade Ramp: New accounts start with a ~$50-$80 USD equivalent cap");
-    println!("       and wait 7 days after their first settled trade before full 1 XMR trades.");
+    println!("    3. 13-Rank Ladder & Two-Party Bound min(offerMax, makerCap, takerCap):");
+    println!("       Starter 0.20 XMR (0t/0d), Bronze 0.30 (1t/7d), Iron 0.40 (2t/14d),");
+    println!("       Steel 0.60 (6t/21d), Obsidian 0.80 (8t/28d), Silver 1.00 (10t/35d),");
+    println!("       Gold 2.00 (20t/42d), Platinum 3.00 (30t/56d), Emerald 4.00 (40t/84d),");
+    println!("       Ruby 5.00 (50t/112d), Diamond 7.50 (75t/175d), Red Diamond 10.00 (100t/364d),");
+    println!("       Master 25.00 (250t/525d), Sultan Unlimited (500t/728d).");
     println!();
     println!("EXAMPLES");
     println!("    monerosouk --tor 127.0.0.1:9050 wizard");
@@ -275,7 +285,8 @@ fn handle_take(
                 return Err("MISSING --amount <FIAT_AMOUNT>".into());
             }
             let default_hint = matched.as_ref().map(|o| o.amount_min + 0.37).unwrap_or(65.37);
-            let s = prompt_line(&format!("Step 1/3 - Enter non-round {currency} amount (e.g. {default_hint:.2}): "))?;
+            let safe_cur = sanitize_term(&currency);
+            let s = prompt_line(&format!("Step 1/3 - Enter non-round {safe_cur} amount (e.g. {default_hint:.2}): "))?;
             s.parse().map_err(|_| "BAD_AMOUNT")?
         }
     };
@@ -284,7 +295,7 @@ fn handle_take(
     }
     if let Some(ref o) = matched {
         if amount < o.amount_min || amount > o.amount_max {
-            return Err(format!("AMOUNT_OUT_OF_OFFER_RANGE: Offer accepts {} to {} {}", o.amount_min, o.amount_max, o.currency));
+            return Err(format!("AMOUNT_OUT_OF_OFFER_RANGE: Offer accepts {} to {} {}", o.amount_min, o.amount_max, sanitize_term(&o.currency)));
         }
     }
 
@@ -295,7 +306,11 @@ fn handle_take(
         let hit = accounts.iter().find(|a| a.rail.eq_ignore_ascii_case(&rail));
         match hit {
             Some(a) => committed_holder = Some((a.holder_name.clone(), now_unix_sec().saturating_sub(a.committed_at) / 86400)),
-            None => return Err(format!("NAMED_PAYMENT_ACCOUNT_REQUIRED: '{}' is a reversible rail. Save your matching account name first with: monerosouk pay-account add --rail \"{}\" --currency {} --holder \"YOUR NAME\" --details \"ACCT\" --ack-warning", rail, rail, currency)),
+            None => {
+                let sr = sanitize_term(&rail);
+                let sc = sanitize_term(&currency);
+                return Err(format!("NAMED_PAYMENT_ACCOUNT_REQUIRED: '{}' is a reversible rail. Save your matching account name first with: monerosouk pay-account add --rail \"{}\" --currency {} --holder \"YOUR NAME\" --details \"ACCT\" --ack-warning", sr, sr, sc));
+            }
         }
     }
 
@@ -351,9 +366,9 @@ fn handle_take(
         if let Some(ref o) = matched {
             println!("Counterparty    : {} ({})", sanitize_term(&o.maker_human_name), format_margin_sentence(o.margin_bps));
         }
-        println!("Payment         : {:.2} {} via {}", amount, currency, sanitize_term(&rail));
+        println!("Payment         : {:.2} {} via {}", amount, sanitize_term(&currency), sanitize_term(&rail));
         if let Some((holder, age_d)) = committed_holder {
-            println!("Committed Name  : {} (aged {}d - must match bank sender/receiver)", holder, age_d);
+            println!("Committed Name  : {} (aged {}d - must match bank sender/receiver)", sanitize_term(&holder), age_d);
         }
         println!("Timing Policy   : {}", timing_desc);
         println!("Response Window : {} min", commit_window_mins);
@@ -392,11 +407,12 @@ fn run_wizard(args: &[String], relays: &[String], tor: Option<&str>, timeout: Du
                 return Ok(());
             }
             for o in &orders {
+                let rails_clean: Vec<String> = o.rails.iter().map(|r| sanitize_term(r)).collect();
                 let action = if o.side.contains("BUY") { "SELL XMR" } else { "BUY XMR" };
                 println!("  {} | {} | {} {}-{} ({}) | [{}] | {}",
                     sanitize_term(&o.offer_id), action, sanitize_term(&o.currency),
                     o.amount_min, o.amount_max, format_margin_sentence(o.margin_bps),
-                    o.rails.join(", "), sanitize_term(&o.maker_human_name));
+                    rails_clean.join(", "), sanitize_term(&o.maker_human_name));
             }
             let pick = prompt_line("Window 2/2 - Enter Offer ID to take (or press Enter to exit): ")?;
             if pick.is_empty() { return Ok(()); }
@@ -585,7 +601,7 @@ fn run() -> Result<(), String> {
             println!("{}", serde_json::to_string(&res).unwrap());
         }
         "tui" => {
-            println!("\x1b[1;33mMoneroSouk Terminal Order Book v0.3.0-beta.1\x1b[0m (Tor: {})", tor.as_deref().unwrap_or("direct"));
+            println!("\x1b[1;33mMoneroSouk Terminal Order Book v0.3.0-beta.2\x1b[0m (Tor: {})", tor.as_deref().unwrap_or("direct"));
             let mut filter_cur: Option<String> = None;
             loop {
                 let mut f = json!({ "kinds": [KIND_P2P_ORDER], "#t": [OFFER_NAMESPACE], "limit": 50 });

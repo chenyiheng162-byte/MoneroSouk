@@ -251,17 +251,21 @@ pub fn build_live_input(
     if CompressedPoint::from(proofs_base.commitments[o]) != real_com {
       continue;
     }
-    let additional = if extra_keys.is_empty() {
-      None
-    } else {
-      extra_keys.get(o).copied()
-    };
     let mut tx_key_list = keys.clone();
-    if let Some(k) = additional {
-      tx_key_list.push(k);
+    if let Some(k) = extra_keys.get(o).copied() {
+      if !tx_key_list.contains(&k) {
+        tx_key_list.push(k);
+      }
+    }
+    for k in extra_keys.iter().take(16).copied() {
+      if !tx_key_list.contains(&k) {
+        tx_key_list.push(k);
+      }
     }
     for tx_key in &tx_key_list {
-      let der = eight_ecdh(tx_key, &view_dalek)?;
+      let Ok(der) = eight_ecdh(tx_key, &view_dalek) else {
+        continue;
+      };
       if let Some(vt) = output.view_tag {
         let mut vt_in = b"view_tag".to_vec();
         vt_in.extend_from_slice(&der);
@@ -311,6 +315,154 @@ pub fn build_live_input(
   Err(-3)
 }
 
+const MONERO_B58: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+fn decode_monero_b58_block(chars: &[u8], out_len: usize) -> Result<Vec<u8>, i32> {
+  let mut acc: u128 = 0;
+  for &ch in chars {
+    let idx = MONERO_B58.iter().position(|&c| c == ch).ok_or(-2)? as u128;
+    acc = acc.checked_mul(58).and_then(|v| v.checked_add(idx)).ok_or(-2)?;
+  }
+  if out_len < 8 && acc >= (1u128 << (out_len * 8)) {
+    return Err(-2);
+  }
+  if out_len == 8 && acc > u128::from(u64::MAX) {
+    return Err(-2);
+  }
+  let bytes = (acc as u64).to_be_bytes();
+  Ok(bytes[8 - out_len ..].to_vec())
+}
+
+pub fn decode_monero_standard_or_subaddress(addr_bytes: &[u8]) -> Result<(u8, [u8; 32], [u8; 32]), i32> {
+  if addr_bytes.len() != 95 {
+    return Err(-1);
+  }
+  let mut raw = Vec::with_capacity(69);
+  for blk in 0 .. 8 {
+    raw.extend_from_slice(&decode_monero_b58_block(&addr_bytes[blk * 11 .. (blk + 1) * 11], 8)?);
+  }
+  raw.extend_from_slice(&decode_monero_b58_block(&addr_bytes[88 .. 95], 5)?);
+  if raw.len() != 69 {
+    return Err(-2);
+  }
+  let chk = keccak256(&raw[.. 65]);
+  if chk[.. 4] != raw[65 .. 69] {
+    return Err(-2);
+  }
+  let net_tag = raw[0];
+  let spend: [u8; 32] = raw[1 .. 33].try_into().unwrap();
+  let view: [u8; 32] = raw[33 .. 65].try_into().unwrap();
+  Ok((net_tag, spend, view))
+}
+
+/// Verify that a full serialized RingCT v2 transaction contains an output paying `fee_addr_bytes`
+/// unlocked by `fee_tx_scalar` (32-byte output tx secret key), returning:
+/// `txid (32B) | fee_amount_atomic (u64 LE, 8B) | exclusive_flag (1B)`.
+pub fn verify_fee_output(tx_blob: &[u8], fee_tx_scalar: &[u8], fee_addr_bytes: &[u8]) -> Result<Vec<u8>, i32> {
+  use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+  use curve25519_dalek::edwards::CompressedEdwardsY;
+  use curve25519_dalek::traits::Identity as _;
+
+  if tx_blob.is_empty() || fee_tx_scalar.len() != 32 || fee_addr_bytes.len() != 95 {
+    return Err(-1);
+  }
+  let mut rd = &tx_blob[..];
+  let tx: Transaction = Transaction::read(&mut rd).map_err(|_| -2)?;
+  if !rd.is_empty() {
+    return Err(-2);
+  }
+  let txid = tx.hash();
+  let (prefix, proofs) = match &tx {
+    Transaction::V2 { prefix, proofs: Some(p) } => (prefix, p),
+    _ => return Err(-2),
+  };
+  let proofs_base = &proofs.base;
+  if proofs_base.encrypted_amounts.len() != prefix.outputs.len()
+    || proofs_base.commitments.len() != prefix.outputs.len()
+  {
+    return Err(-2);
+  }
+
+  let (net_tag, spend_b, view_b) = decode_monero_standard_or_subaddress(fee_addr_bytes)?;
+  // Mainnet standard=18, subaddress=42; Stagenet standard=24, subaddress=36; Testnet standard=53, subaddress=63
+  let is_subaddr = match net_tag {
+    42 | 36 | 63 => true,
+    18 | 24 | 53 => false,
+    _ => return Err(-2),
+  };
+  let d_pt = CompressedEdwardsY(spend_b).decompress().ok_or(-2)?;
+  let c_pt = CompressedEdwardsY(view_b).decompress().ok_or(-2)?;
+  if d_pt.mul_by_cofactor() == curve25519_dalek::edwards::EdwardsPoint::identity()
+    || c_pt.mul_by_cofactor() == curve25519_dalek::edwards::EdwardsPoint::identity()
+  {
+    return Err(-2);
+  }
+  let r_arr: [u8; 32] = fee_tx_scalar.try_into().unwrap();
+  let r_scalar = Option::<curve25519_dalek::Scalar>::from(
+    curve25519_dalek::Scalar::from_canonical_bytes(r_arr),
+  )
+  .ok_or(-2)?;
+  if r_scalar == curve25519_dalek::Scalar::ZERO {
+    return Err(-2);
+  }
+
+  let expected_tx_pub = if is_subaddr {
+    (d_pt * r_scalar).compress().to_bytes()
+  } else {
+    (ED25519_BASEPOINT_POINT * r_scalar).compress().to_bytes()
+  };
+  let (primary_keys, extra_keys) = extract_tx_keys(&prefix.extra)?;
+  let pub_in_extra = primary_keys.contains(&expected_tx_pub) || extra_keys.contains(&expected_tx_pub);
+  if !pub_in_extra {
+    return Err(-3);
+  }
+
+  let der = (c_pt * r_scalar).mul_by_cofactor().compress().to_bytes();
+  let mut matched_fee: Option<u64> = None;
+  let mut matched_count = 0usize;
+
+  for (o, output) in prefix.outputs.iter().enumerate() {
+    if let Some(vt) = output.view_tag {
+      let mut vt_in = b"view_tag".to_vec();
+      vt_in.extend_from_slice(&der);
+      varint(o as u64, &mut vt_in);
+      if keccak256(&vt_in)[0] != vt {
+        continue;
+      }
+    }
+    let mut si = Vec::with_capacity(32 + 8);
+    si.extend_from_slice(&der);
+    varint(o as u64, &mut si);
+    let shared = MScalar::hash(&si);
+    let shared_b = ms_bytes(shared);
+    let shared_d = curve25519_dalek::Scalar::from_bytes_mod_order(shared_b);
+    let derived_key = (ED25519_BASEPOINT_POINT * shared_d) + d_pt;
+    if CompressedPoint::from(derived_key.compress().to_bytes()) != output.key {
+      continue;
+    }
+    let Ok((mask, amount)) = decrypt_commitment(shared, &proofs_base.encrypted_amounts[o]) else {
+      continue;
+    };
+    if amount == 0 {
+      continue;
+    }
+    let com = Commitment::new(mask, amount);
+    if com.commit().compress() != CompressedPoint::from(proofs_base.commitments[o]) {
+      continue;
+    }
+    matched_count += 1;
+    matched_fee = Some(matched_fee.unwrap_or(0).saturating_add(amount));
+  }
+
+  let fee_amt = matched_fee.ok_or(-3)?;
+  let exclusive = if matched_count == 1 && !primary_keys.contains(&expected_tx_pub) { 1u8 } else { 0u8 };
+  let mut out = Vec::with_capacity(41);
+  out.extend_from_slice(&txid);
+  out.extend_from_slice(&fee_amt.to_le_bytes());
+  out.push(exclusive);
+  Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
   use super::extract_tx_keys;
@@ -336,5 +488,118 @@ mod tests {
     let (primary, additional) = extract_tx_keys(&extra).expect("varint nonce >= 128 bytes must parse");
     assert_eq!(primary, vec![pk]);
     assert!(additional.is_empty());
+  }
+
+  #[test]
+  fn verify_fee_output_proves_real_signed_escrow_fee_to_mainnet_subaddress() {
+    use crate::abi::{
+      build_escrow_tx, dkg_finalize, dkg_id_pub, dkg_r1, dkg_r2, encode_address, frame,
+      test_input, tx_complete, tx_necessary_fee, tx_preprocess_escrow, tx_share, MAINNET_FEE_ADDRESS,
+    };
+    use super::{decode_monero_standard_or_subaddress, verify_fee_output};
+
+    let (tag, _, _) = decode_monero_standard_or_subaddress(MAINNET_FEE_ADDRESS.as_bytes()).expect("valid fee subaddress");
+    assert_eq!(tag, 42);
+
+    // Run 3-party DKG
+    let id1 = [0x11u8; 32];
+    let id2 = [0x22u8; 32];
+    let id3 = [0x33u8; 32];
+    let mut pins = Vec::new();
+    for id in [&id1, &id2, &id3] {
+      pins.extend_from_slice(&dkg_id_pub(id).unwrap());
+    }
+    let r1_1 = dkg_r1(1, 2, 3, &[0x41; 32], &id1).unwrap();
+    let r1_2 = dkg_r1(2, 2, 3, &[0x42; 32], &id2).unwrap();
+    let r1_3 = dkg_r1(3, 2, 3, &[0x43; 32], &id3).unwrap();
+    let h1 = u32::from_le_bytes(r1_1[..4].try_into().unwrap());
+    let h2 = u32::from_le_bytes(r1_2[..4].try_into().unwrap());
+    let h3 = u32::from_le_bytes(r1_3[..4].try_into().unwrap());
+    let mut r1_all = Vec::new();
+    r1_all.extend_from_slice(&r1_1[4..]);
+    r1_all.extend_from_slice(&r1_2[4..]);
+    r1_all.extend_from_slice(&r1_3[4..]);
+
+    let r2_1 = dkg_r2(h1, &[0x51; 32], &r1_all, &pins).unwrap();
+    let r2_2 = dkg_r2(h2, &[0x52; 32], &r1_all, &pins).unwrap();
+    let r2_3 = dkg_r2(h3, &[0x53; 32], &r1_all, &pins).unwrap();
+    let mut r2_all = Vec::new();
+    r2_all.extend_from_slice(&r2_1);
+    r2_all.extend_from_slice(&r2_2);
+    r2_all.extend_from_slice(&r2_3);
+
+    let fin1 = dkg_finalize(h1, &r1_all, &pins, &r2_all).unwrap();
+    let fin2 = dkg_finalize(h2, &r1_all, &pins, &r2_all).unwrap();
+    let group_pub = &fin1[0..32];
+    let view_scalar = &fin1[32..64];
+    let keys1 = &fin1[64..];
+    let keys2 = &fin2[64..];
+    let escrow_addr = encode_address(0, group_pub, view_scalar).unwrap();
+    let buyer_addr = encode_address(0, &dkg_id_pub(&[0x71; 32]).unwrap(), &[0x72; 32]).unwrap();
+    let seller_addr = encode_address(0, &dkg_id_pub(&[0x81; 32]).unwrap(), &[0x82; 32]).unwrap();
+
+    let inputs = test_input(group_pub, 99).unwrap(); // 2.395898 XMR
+    let principal: u64 = 1_500_000_000_000; // 1.50 XMR (> old 1 XMR cap!)
+    let sec_dep: u64 = 300_000_000_000; // 0.30 XMR
+    let ovk = [0x99u8; 32];
+
+    let built = build_escrow_tx(
+      16, 0, &ovk, &inputs,
+      &buyer_addr, &seller_addr, sec_dep,
+      MAINNET_FEE_ADDRESS.as_bytes(), 100, principal,
+      &escrow_addr, 20_000, 10_000,
+    ).unwrap();
+    assert_eq!(built[0], 2);
+    let miner_fee = u64::from_le_bytes(built[1..9].try_into().unwrap());
+    let input_total = u64::from_le_bytes(built[9..17].try_into().unwrap());
+    let fee_amt = u64::from_le_bytes(built[17..25].try_into().unwrap());
+    assert_eq!(fee_amt, 15_000_000_000); // 1.00% of 1.50 XMR = 0.015 XMR
+    let tx_len = u32::from_le_bytes(built[33..37].try_into().unwrap()) as usize;
+    let txblob = &built[37 .. 37 + tx_len];
+    assert_eq!(tx_necessary_fee(txblob).unwrap(), miner_fee);
+
+    let mut off = 37 + tx_len;
+    let nkeys = u32::from_le_bytes(built[off .. off + 4].try_into().unwrap()) as usize;
+    off += 4;
+    let mut tx_keys = Vec::new();
+    for _ in 0 .. nkeys {
+      let mut k = [0u8; 32];
+      k.copy_from_slice(&built[off .. off + 32]);
+      tx_keys.push(k);
+      off += 32;
+    }
+    let lock_digest = &built[off .. off + 32];
+
+    let pre1 = tx_preprocess_escrow(
+      keys1, txblob, &[0xa1; 32], lock_digest,
+      &buyer_addr, &seller_addr, sec_dep,
+      MAINNET_FEE_ADDRESS.as_bytes(), 100, principal, &escrow_addr, input_total,
+    ).unwrap();
+    let pre2 = tx_preprocess_escrow(
+      keys2, txblob, &[0xa2; 32], lock_digest,
+      &buyer_addr, &seller_addr, sec_dep,
+      MAINNET_FEE_ADDRESS.as_bytes(), 100, principal, &escrow_addr, input_total,
+    ).unwrap();
+    let th1 = u32::from_le_bytes(pre1[..4].try_into().unwrap());
+    let th2 = u32::from_le_bytes(pre2[..4].try_into().unwrap());
+    let sh1 = tx_share(th1, &frame(2, &pre2[4..])).unwrap();
+    let sh2 = tx_share(th2, &frame(1, &pre1[4..])).unwrap();
+    assert!(tx_complete(th2, &frame(0, &sh1)).is_err(), "id 0 frame must reject without panic");
+    let done = tx_complete(th1, &frame(2, &sh2)).unwrap();
+    let expected_txid = &done[0..32];
+    let signed_tx = &done[32..];
+
+    let mut verified_hit = None;
+    for k in &tx_keys {
+      if let Ok(res) = verify_fee_output(signed_tx, k, MAINNET_FEE_ADDRESS.as_bytes()) {
+        verified_hit = Some(res);
+        break;
+      }
+    }
+    let proof = verified_hit.expect("one txKey must prove the 1.00% fee output");
+    assert_eq!(&proof[0..32], expected_txid);
+    let proved_fee = u64::from_le_bytes(proof[32..40].try_into().unwrap());
+    assert_eq!(proved_fee, fee_amt);
+    assert!(verify_fee_output(signed_tx, &[0x01; 32], MAINNET_FEE_ADDRESS.as_bytes()).is_err());
   }
 }

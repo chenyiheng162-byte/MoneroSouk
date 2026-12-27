@@ -24,6 +24,7 @@ pub const DEFAULT_RELAYS: [&str; 5] = [
     "wss://nos.lol",
     "wss://relay.damus.io",
 ];
+pub const TOR_RELAY: &str = "ws://i3shdwlvnapgyl4vd4g3qm35tbmteor3khwcjhbfejpfvtuanketjiid.onion";
 pub const DEFAULT_SENTINEL_PUBKEY: &str = "34deb7c4b668d2864c9e22e69939cb4e94d03f0949d83d26417f4b87bb96bfc2";
 const MAX_NIP44_B64: usize = 131_072;
 const MONERO_B58_ALPHABET: &str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";

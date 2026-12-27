@@ -24,6 +24,7 @@ export const DESK_BACKUP_FORMAT = "monerosouk-arbiter-desk-backup-v1";
 export const CONTRACT_PROPOSAL_FORMAT = "monerosouk-contract-proposal-v1";
 export const CONTRACT_SIGNED_FORMAT = "monerosouk-contract-signed-v1";
 export const RULING_FORMAT = "monerosouk-arbiter-ruling-v1";
+export const DECLINE_FORMAT = "monerosouk-trade-decline-v1";
 
 function randomHex(n = 32) {
   const b = new Uint8Array(n);
@@ -406,7 +407,7 @@ export function serializeCeremony(ceremony) {
   };
 }
 
-export function hydrateCeremony({ activeTrade, signer, transport, onPayoutReview = null }) {
+export function hydrateCeremony({ activeTrade, signer, transport, onPayoutReview = null, journal = null }) {
   const c = activeTrade && activeTrade.ceremony;
   if (!c) throw new Error("TRADE_ROOM_NOT_READY");
   if (typeof c.runTxCeremony === "function") {
@@ -422,7 +423,8 @@ export function hydrateCeremony({ activeTrade, signer, transport, onPayoutReview
     transport,
     feeRouting: activeTrade.feeRouting === "ARBITER" ? "ARBITER" : "PROTOCOL",
     contractDigestHex: activeTrade.contractDigestHex || c.contractDigestHex || null,
-    onPayoutReview
+    onPayoutReview,
+    journal
   });
   inst.roomSeedHex = seed;
   inst.roomPubHex = c.roomPubHex || activeTrade.localRoomPubHex || null;
@@ -436,7 +438,28 @@ export function hydrateCeremony({ activeTrade, signer, transport, onPayoutReview
   return inst;
 }
 
-export async function buildContractProposal({ activeTrade, nostrPubHex, signer }) {
+function canonicalProposalCore(p) {
+  return {
+    format: CONTRACT_PROPOSAL_FORMAT,
+    tradeId: String(p.tradeId || ""),
+    offerEventId: String(p.offerEventId || ""),
+    offerId: String(p.offerId || ""),
+    initiatorRole: Number(p.initiatorRole || 0),
+    initiatorNostrPub: String(p.initiatorNostrPub || "").toLowerCase(),
+    initiatorRoomPubHex: String(p.initiatorRoomPubHex || "").toLowerCase(),
+    initiatorAddress: String(p.initiatorAddress || ""),
+    arbiterNostrPub: String(p.arbiterNostrPub || "").toLowerCase(),
+    arbiterFeeAddress: String(p.arbiterFeeAddress || PROTOCOL_FEE_ADDRESS),
+    amountAtomic: String(p.amountAtomic || "0"),
+    feeBps: Number(p.feeBps || PROTOCOL_FEE_BPS_NUM),
+    protocolFeeAddress: String(p.protocolFeeAddress || PROTOCOL_FEE_ADDRESS),
+    paymentWindowSec: Number(p.paymentWindowSec || 5400),
+    depositBps: Number(p.depositBps ?? 1500),
+    isTier0: Boolean(p.isTier0)
+  };
+}
+
+export async function buildContractProposal({ activeTrade, nostrPubHex, signer, signDigest = null }) {
   if (!activeTrade || !activeTrade.tradeId) throw new Error("MISSING_TRADE");
   if (!/^[0-9a-f]{64}$/i.test(String(nostrPubHex || ""))) throw new Error("NOSTR_IDENTITY_NOT_READY");
   let localSeed = getLocalRoomSeed(activeTrade);
@@ -450,6 +473,8 @@ export async function buildContractProposal({ activeTrade, nostrPubHex, signer }
     format: CONTRACT_PROPOSAL_FORMAT,
     tradeId: String(activeTrade.tradeId),
     offerEventId: String(activeTrade.offerEventId || activeTrade.tradeId),
+    offerId: String(activeTrade.offerId || activeTrade.offerEventId || ""),
+    offerGroupId: activeTrade.offerGroupId ? String(activeTrade.offerGroupId) : null,
     initiatorRole: localRole,
     initiatorNostrPub: String(nostrPubHex).toLowerCase(),
     initiatorRoomPubHex: localPub,
@@ -459,14 +484,58 @@ export async function buildContractProposal({ activeTrade, nostrPubHex, signer }
     amountAtomic: String(activeTrade.principalPiconero || "0"),
     feeBps: PROTOCOL_FEE_BPS_NUM,
     protocolFeeAddress: PROTOCOL_FEE_ADDRESS,
-    paymentWindowSec: Math.max(60, Number(activeTrade.winMins || 90) * 60)
+    paymentWindowSec: Math.max(60, Number(activeTrade.winMins || 90) * 60),
+    currency: String(activeTrade.code || "USD").toUpperCase(),
+    railName: String(activeTrade.rail?.name || activeTrade.rail || ""),
+    fiatAmount: Number(activeTrade.jitter?.exactAmountToSend || 0),
+    takerCommitWindowMins: Number(activeTrade.takerCommitWindowMins || 60),
+    initiatorBucketPayload: activeTrade.protocolBucketPayload || null
   };
   if (activeTrade.depositBps != null || activeTrade.isTier0 != null) {
     proposal.depositBps = Number(activeTrade.depositBps || 1500);
     proposal.isTier0 = Boolean(activeTrade.isTier0);
   }
+  const proposalDigestHex = bytesToHex(await sha256(utf8Bytes(JSON.stringify(canonicalProposalCore(proposal)))));
+  proposal.proposalDigestHex = proposalDigestHex;
+  if (typeof signDigest === "function") {
+    proposal.proposalSigHex = await signDigest(proposalDigestHex);
+  }
   activeTrade.outboundPacket = proposal;
   return proposal;
+}
+
+export async function verifyContractProposal({ packet, signer, requireSignature = true }) {
+  if (!packet || packet.format !== CONTRACT_PROPOSAL_FORMAT) throw new Error("BAD_PROPOSAL_FORMAT");
+  const core = canonicalProposalCore(packet);
+  if (!core.tradeId || core.tradeId.length > 64) throw new Error("BAD_PROPOSAL_TRADE_ID");
+  if (![1, 2].includes(core.initiatorRole)) throw new Error("BAD_PROPOSAL_ROLE");
+  if (!/^[0-9a-f]{64}$/.test(core.initiatorNostrPub) || !/^[0-9a-f]{64}$/.test(core.initiatorRoomPubHex)) {
+    throw new Error("BAD_PROPOSAL_PUBKEY");
+  }
+  if (!/^\d+$/.test(core.amountAtomic) || BigInt(core.amountAtomic) <= 0n) throw new Error("BAD_PROPOSAL_AMOUNT");
+  const addrOk = await signer("VALIDATE_ADDRESS", { net: 0, address: core.initiatorAddress });
+  if (!addrOk || !addrOk.valid) throw new Error("BAD_PROPOSAL_ADDRESS");
+  const digestHex = bytesToHex(await sha256(utf8Bytes(JSON.stringify(core))));
+  const sigHex = String(packet.proposalSigHex || "").toLowerCase();
+  if (requireSignature || sigHex) {
+    if (!/^[0-9a-f]{128}$/.test(sigHex)) throw new Error("MISSING_PROPOSAL_SIGNATURE");
+    const ok = await signer("BIP340_VERIFY", { pubHex: core.initiatorNostrPub, msgHex: digestHex, sigHex });
+    if (!ok || !ok.valid) throw new Error("BAD_PROPOSAL_SIGNATURE");
+  }
+  return { core, digestHex };
+}
+
+export async function wrapGiftPacket({ payload, toPubHex, signer }) {
+  const dest = String(toPubHex || "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(dest)) throw new Error("BAD_GIFT_RECIPIENT");
+  const outerSeedHex = randomHex(32);
+  const ck = await conversationKeyFromSigner({ skHex: outerSeedHex, peerPubHex: dest, signer });
+  const content = await nip44Encrypt(JSON.stringify(payload), ck);
+  return signNostrEvent({
+    event: { kind: 1059, tags: [["p", dest]], content },
+    skHex: outerSeedHex,
+    signer
+  });
 }
 
 export async function prepareTradeRoom({ activeTrade, signer, relays = [], transport = null }) {
@@ -551,7 +620,8 @@ export async function completeAndRunLiveDkg({
   signDigest,
   signer,
   relays = [],
-  transport = null
+  transport = null,
+  journal = null
 }) {
   if (!activeTrade || !packet || typeof packet !== "object") throw new Error("BAD_HANDSHAKE_PACKET");
   if (typeof signDigest !== "function") throw new Error("SIGN_DIGEST_REQUIRED");
@@ -666,7 +736,8 @@ export async function completeAndRunLiveDkg({
   }
   signatures = { ...packet.signatures };
   const digestHex = await anyTradeContractDigestHex(contract);
-  if (!signatures[roleKey]) {
+  const addedSecondSig = !signatures[roleKey];
+  if (addedSecondSig) {
     signatures[roleKey] = await signDigest(digestHex);
   }
   const verified = await verifyAnyTradeContract({ contract, signatures, signer });
@@ -679,6 +750,13 @@ export async function completeAndRunLiveDkg({
   if (!transport && !relays.length) throw new Error("NO_RELAYS_CONFIGURED");
   const client = transport || new NostrRelayClient({ relays });
   try {
+    if (addedSecondSig) {
+      const peerRoomPub = localRole === 1 ? verified.contract.sellerRoomPubHex : verified.contract.buyerRoomPubHex;
+      try {
+        const dualEv = await wrapGiftPacket({ payload: activeTrade.outboundPacket, toPubHex: peerRoomPub, signer });
+        await client.publish(dualEv);
+      } catch (_) {}
+    }
     await prepareTradeRoom({ activeTrade, signer, relays, transport: client });
     const arbiterRoomPubHex = await waitForArbiterAccept({
       client,
@@ -695,7 +773,8 @@ export async function completeAndRunLiveDkg({
       signer,
       transport: client,
       feeRouting: activeTrade.feeRouting === "ARBITER" ? "ARBITER" : "PROTOCOL",
-      contractDigestHex: verified.digestHex
+      contractDigestHex: verified.digestHex,
+      journal
     });
     ceremony.roomSeedHex = localSeed;
     ceremony.roomPubHex = localPub;
@@ -800,7 +879,7 @@ export async function sendDisputeTicket({ activeTrade, signer, relays = [], nost
   }
 }
 
-export async function runRelease({ activeTrade, signer, relays = [], onPayoutReview = null, transport = null, mode = null }) {
+export async function runRelease({ activeTrade, signer, relays = [], onPayoutReview = null, transport = null, mode = null, journal = null }) {
   if (!activeTrade || !activeTrade.tradeId) throw new Error("MISSING_TRADE");
   if (!activeTrade.contract || !activeTrade.contractSignatures) throw new Error("MISSING_TRADE_CONTRACT");
   const verified = await verifyAnyTradeContract({ contract: activeTrade.contract, signatures: activeTrade.contractSignatures, signer });
@@ -815,7 +894,8 @@ export async function runRelease({ activeTrade, signer, relays = [], onPayoutRev
         activeTrade,
         signer,
         transport: transport || client,
-        onPayoutReview
+        onPayoutReview,
+        journal
       });
     } else if (typeof onPayoutReview === "function" && !ceremony.onPayoutReview) {
       ceremony.onPayoutReview = onPayoutReview;
@@ -1017,7 +1097,8 @@ export async function mountArbiterDesk({
   verifyDeposit = null,
   broadcastTx = null,
   verifyEvent = null,
-  onPayoutReview = null
+  onPayoutReview = null,
+  journal = null
 }) {
   if (activeDesk && activeDesk.close) activeDesk.close();
   if (!root) throw new Error("DESK_ROOT_REQUIRED");
@@ -1056,7 +1137,8 @@ export async function mountArbiterDesk({
             signer: signerCall,
             transport: client,
             feeRouting: "ARBITER",
-            contractDigestHex: data.contractDigestHex || null
+            contractDigestHex: data.contractDigestHex || null,
+            journal
           });
           ceremony.roomSeedHex = data.roomSeedHex;
           ceremony.roomPubHex = data.roomPubHex;
@@ -1127,11 +1209,59 @@ export async function mountArbiterDesk({
           chatBox.append(row);
         }
       }
+      const replyInp = el("input", {
+        type: "text",
+        maxlength: "2000",
+        placeholder: deskTr("arbiter_chat_ph", "Message buyer and seller...")
+      });
+      const replyRow = el("div", { class: "actions" },
+        replyInp,
+        el("button", {
+          class: "btn-ghost small",
+          type: "button",
+          onclick: async () => {
+            const txt = (replyInp.value || "").trim();
+            if (!txt || !tRec || !tRec.ceremony?.roomSeedHex || !tRec.contract || !tRec.contractDigestHex) return;
+            try {
+              const chatMod = await import("./trade_chat.mjs");
+              const signed = await chatMod.signChatMessage({
+                tradeId: ticket.trade_id,
+                contractDigestHex: tRec.contractDigestHex,
+                role: 3,
+                roomSeedHex: tRec.ceremony.roomSeedHex,
+                msgType: "text",
+                text: txt,
+                signer: signerCall
+              });
+              const targets = [tRec.contract.buyerRoomPubHex, tRec.contract.sellerRoomPubHex]
+                .map((p) => String(p || "").toLowerCase())
+                .filter((p) => /^[0-9a-f]{64}$/.test(p));
+              for (const toPubHex of targets) {
+                const env = await chatMod.wrapChatEnvelope({
+                  msg: signed,
+                  fromSeedHex: tRec.ceremony.roomSeedHex,
+                  toPubHex,
+                  signer: signerCall
+                });
+                await client.publish(env);
+              }
+              if (!Array.isArray(tRec.chatMessages)) tRec.chatMessages = [];
+              tRec.chatMessages.push(signed);
+              replyInp.value = "";
+              render();
+            } catch (err) {
+              desk.status = `Chat send failed: ${String(err?.message || err)}`;
+              render();
+            }
+          }
+        }, deskTr("arbiter_chat_send", "Send"))
+      );
       return el("div", { class: "portal-app" },
       el("strong", { text: `${deskTr("arbiter_desk_dispute", "Dispute")} ${ticket.trade_id}` }),
       el("span", { class: "sub", text: `${deskTr("arbiter_desk_opened_by", "Opened by role")} ${ticket.disputedByRole || "?"}` }),
       el("span", { class: "sub mono", dir: "ltr", text: ticket.payoutRecipient || "" }),
       chatBox,
+      replyRow,
       el("div", { class: "actions" },
         el("button", {
           class: "btn-primary small", type: "button",
@@ -1256,6 +1386,22 @@ export async function mountArbiterDesk({
     if (!msg.contract || !msg.contractSignatures) return;
     if (desk.trades.size >= 64 || desk.activeDkgs >= 4) return;
     const sender = String((ev && ev.pubkey) || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(sender)) return;
+    const nowPre = Date.now();
+    for (const [k, rec] of desk.senderInviteCounts.entries()) {
+      if (nowPre - rec.ts > 600000) desk.senderInviteCounts.delete(k);
+    }
+    const senderKey = `sender:${sender}`;
+    const senderRec = desk.senderInviteCounts.get(senderKey);
+    if (senderRec && senderRec.count >= 4) return;
+    if (!senderRec && desk.senderInviteCounts.size >= 512) {
+      const oldestKey = desk.senderInviteCounts.keys().next().value;
+      if (oldestKey !== undefined) desk.senderInviteCounts.delete(oldestKey);
+    }
+    desk.senderInviteCounts.set(senderKey, {
+      count: senderRec ? senderRec.count + 1 : 1,
+      ts: senderRec ? senderRec.ts : nowPre
+    });
     desk.inflightInvites.add(tradeId);
     desk.activeDkgs += 1;
     let stored = false;
@@ -1307,7 +1453,8 @@ export async function mountArbiterDesk({
         signer: signerCall,
         transport: client,
         feeRouting: "ARBITER",
-        contractDigestHex: check.digestHex
+        contractDigestHex: check.digestHex,
+        journal
       });
       ceremony.roomSeedHex = arbiterRoomSeedHex;
       ceremony.roomPubHex = arbiterRoomPubHex;
@@ -1346,10 +1493,7 @@ export async function mountArbiterDesk({
       desk.status = `${deskTr("arbiter_desk_finalized", "Slot #3 DKG finalized")}: ${ceremony.depositAddress}`;
       render();
     } catch (err) {
-      const trade = stored ? desk.trades.get(tradeId) : null;
-      if (trade) {
-        trade.status = `${deskTr("arbiter_desk_failed", "DKG failed")}: ${String(err?.message || err)}`;
-      }
+      if (stored && desk.trades.has(tradeId)) desk.trades.delete(tradeId);
       desk.status = `${deskTr("arbiter_desk_failed", "DKG failed")}: ${String(err?.message || err)}`;
       render();
     } finally {
@@ -1388,7 +1532,16 @@ export async function mountArbiterDesk({
           signer: signerCall
         });
         if (!Array.isArray(trade.chatMessages)) trade.chatMessages = [];
-        if (!trade.chatMessages.some((x) => x.msgId === message.msgId) && trade.chatMessages.length < 200) {
+        const roleCount = trade.chatMessages.filter((x) => Number(x.role) === Number(message.role) && x.msgType !== "receipt").length;
+        const roleReceipts = trade.chatMessages.filter((x) => Number(x.role) === Number(message.role) && x.msgType === "receipt").length;
+        const overText = message.msgType !== "receipt" && roleCount >= 80;
+        const overReceipt = message.msgType === "receipt" && roleReceipts >= 8;
+        const duplicate = trade.chatMessages.some((x) => x.msgId === message.msgId);
+        if (!duplicate && !overReceipt) {
+          if (overText) {
+            const idx = trade.chatMessages.findIndex((x) => Number(x.role) === Number(message.role) && x.msgType !== "receipt");
+            if (idx >= 0) trade.chatMessages.splice(idx, 1);
+          }
           if (jpegBytes && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
             message.blobUrl = URL.createObjectURL(new Blob([jpegBytes], { type: "image/jpeg" }));
           }

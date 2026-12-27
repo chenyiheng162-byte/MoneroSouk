@@ -14,7 +14,7 @@
 </head>
 <body>
   <main class="app">
-    <section id="view-warn" class="card warn-card" aria-labelledby="warn-title">
+    <section id="view-warn" class="card warn-card hidden" aria-labelledby="warn-title">
       <div class="brand"><strong>MoneroSouk</strong></div>
       <h1 id="warn-title">Clearnet warning</h1>
       <p class="sub">You are visiting over clearnet (<bdi><code>monerosouk.com</code></bdi>), not Tor. Your ISP, web host, and relays can observe your IP address. Use a trusted VPN or switch to Tor Browser before real trades.</p>
@@ -56,7 +56,7 @@
           <div class="entry-card">
             <button id="card-see-offers" class="entry-main" type="button">
               <span class="entry-title" data-i18n="home_see_offers">See Offers</span>
-              <span class="entry-arrow" aria-hidden="true">&rarr;</span>
+              <span class="entry-arrow" aria-hidden="true"></span>
             </button>
             <button class="info-btn" type="button" data-info-key="home_see_offers_info" aria-label="Info">i</button>
           </div>
@@ -64,7 +64,7 @@
           <div class="entry-card">
             <button id="card-create-offer" class="entry-main" type="button">
               <span class="entry-title" data-i18n="home_create_offer">Create Offer</span>
-              <span class="entry-arrow" aria-hidden="true">&rarr;</span>
+              <span class="entry-arrow" aria-hidden="true"></span>
             </button>
             <button class="info-btn" type="button" data-info-key="home_create_offer_info" aria-label="Info">i</button>
           </div>
@@ -96,6 +96,7 @@
         </div>
 
         <div id="offer-list" class="book-list" aria-live="polite"></div>
+        <button id="btn-see-create-offer" class="btn-primary" type="button" data-i18n="home_create_offer">Create Offer</button>
       </section>
 
       <!-- TAKE OFFER: Single-Task-Per-Window Wizard -->
@@ -132,7 +133,7 @@
 
           <label class="fld">
             <span>XMR</span>
-            <input id="inp-take-xmr" type="number" min="0.001" max="1" step="0.0001" dir="ltr" />
+            <input id="inp-take-xmr" type="number" min="0.001" max="10000" step="0.0001" dir="ltr" />
           </label>
 
           <div class="fld">
@@ -286,11 +287,11 @@
           <div class="row2">
             <label class="fld">
               <span data-i18n="make_min_xmr">Minimum XMR</span>
-              <input id="mk-min-xmr" type="number" min="0.01" max="1" step="0.0001" value="0.1235" dir="ltr" />
+              <input id="mk-min-xmr" type="number" min="0.01" max="10000" step="0.0001" value="0.1235" dir="ltr" />
             </label>
             <label class="fld">
               <span data-i18n="make_max-xmr" data-i18n-target="make_max_xmr">Maximum XMR</span>
-              <input id="mk-max-xmr" type="number" min="0.01" max="1" step="0.0001" value="0.9845" dir="ltr" />
+              <input id="mk-max-xmr" type="number" min="0.01" max="10000" step="0.0001" value="0.9845" dir="ltr" />
             </label>
           </div>
           <em id="out-mk-fiat-italics" class="fiat-italics"></em>
@@ -441,7 +442,7 @@
             <button id="btn-accept-trade" class="btn-primary" type="button" data-i18n="room_accept_btn">Accept Trade</button>
             <button id="btn-decline-trade" class="btn-ghost" type="button" data-i18n="room_decline_btn">Pass</button>
           </div>
-          <details id="room-handshake" class="tech-details">
+          <details id="room-handshake" class="tech-details hidden">
             <summary>Direct Contract Exchange (if relays are offline)</summary>
             <div class="drawer-body">
               <pre id="out-handshake" class="summary mono break-all" dir="ltr"></pre>
@@ -555,12 +556,37 @@
           <strong id="out-nym" class="prof-name">...</strong>
         </div>
 
+        <div id="prof-rank-card" class="rank-hero-card"></div>
+
         <div class="stats-grid">
           <div class="stat-box"><span data-i18n="prof_trades">Trades</span><strong id="prof-stat-trades"><bdi>0</bdi></strong></div>
           <div class="stat-box"><span data-i18n="prof_days">Days active</span><strong id="prof-stat-days"><bdi>0</bdi></strong></div>
           <div class="stat-box"><span data-i18n="prof_rating">Rating</span><strong id="prof-stat-rating"><bdi>-</bdi></strong></div>
           <div class="stat-box"><span data-i18n="prof_reply">Avg reply</span><strong id="prof-stat-reply"><bdi>-</bdi></strong></div>
         </div>
+
+        <div id="prof-earned-wrap" class="fld">
+          <strong data-i18n="prof_earned_badges">Earned Badges</strong>
+          <div id="prof-earned-badges" class="badge-strip"></div>
+        </div>
+
+        <div id="prof-community-box" class="subcard">
+          <div class="actions">
+            <a id="btn-prof-matrix" class="btn-ghost small" href="https://matrix.to/#/#monerosouk:matrix.org" target="_blank" rel="noopener noreferrer" data-i18n="prof_join_matrix_btn">Join #monerosouk:matrix.org</a>
+            <button id="btn-prof-copy-ref" class="btn-ghost small" type="button" data-i18n="prof_copy_ref_btn">Copy Referral Link</button>
+          </div>
+          <small id="out-prof-ref" class="sub mono" dir="ltr"></small>
+        </div>
+
+        <details id="prof-roadmap-shelf" class="shelf">
+          <summary data-i18n="prof_roadmap_title">Rank Ladder and Locked Badges</summary>
+          <div class="drawer-body">
+            <strong data-i18n="prof_locked_badges">Locked Achievements</strong>
+            <div id="prof-locked-badges" class="book-list"></div>
+            <strong data-i18n="prof_ladder_heading">13-Rank Trade Limit Ladder</strong>
+            <div id="prof-rank-ladder" class="book-list"></div>
+          </div>
+        </details>
 
         <div class="fld">
           <strong data-i18n="prof_testimonials">Endorsements</strong>
@@ -598,6 +624,8 @@
           <strong id="peer-prof-name">Trader</strong>
           <button id="btn-peer-close" class="btn-ghost small" type="button" data-i18n="close_label">Close</button>
         </div>
+        <div id="peer-prof-rank" class="rank-hero-card"></div>
+        <div id="peer-prof-badges" class="badge-strip"></div>
         <div id="peer-prof-stats" class="summary"></div>
         <div id="peer-prof-testimonials" class="book-list"></div>
       </section>
@@ -709,6 +737,21 @@
               <span>Local Tor / Orbot / InviZible Proxy URI</span>
               <input id="adv-proxy-uri" type="text" dir="ltr" value="socks5://127.0.0.1:9050" placeholder="socks5://127.0.0.1:9050" spellcheck="false" />
             </label>
+            <label class="chk-row">
+              <input id="chk-sound-alerts" type="checkbox" checked />
+              <span data-i18n="notif_sound_chk">Play sound on trade and chat updates</span>
+            </label>
+            <div class="actions">
+              <button id="btn-enable-notifs" class="btn-ghost small" type="button" data-i18n="notif_enable_btn">Enable Trade Alerts</button>
+              <small id="out-notif-status" class="sub"></small>
+            </div>
+            <div id="wrap-apk-battery" class="subcard hidden">
+              <span class="sub" data-i18n="notif_battery_hint">GrapheneOS and Android pause background WebSockets unless battery usage is unrestricted during active trades.</span>
+              <div class="actions">
+                <button id="btn-battery-opt" class="btn-ghost small" type="button" data-i18n="notif_battery_btn">Allow Background Connection</button>
+                <small id="out-battery-status" class="sub"></small>
+              </div>
+            </div>
           </div>
         </details>
 
@@ -749,6 +792,8 @@
             </div>
           </div>
         </details>
+
+        <button id="btn-quit-app" class="btn-ghost small hidden" type="button" data-i18n="quit_app_btn">Quit App</button>
       </section>
 
       <!-- Quiet Bottom Navigation Bar -->

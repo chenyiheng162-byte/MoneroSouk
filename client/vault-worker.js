@@ -283,6 +283,65 @@ self.onmessage = async (e) => {
       self.postMessage({ id, ok: true, event: signed });
       return;
     }
+    if (op === "NOSTR_NIP44_ENCRYPT") {
+      if (!signerAbi || !nostrSkHex) {
+        self.postMessage({ id, ok: false, error: "WASM_NOT_READY" });
+        return;
+      }
+      const peerPubHex = String((payload && payload.peerPubHex) || "").toLowerCase();
+      const plaintext = payload && typeof payload.plaintext === "string" ? payload.plaintext : "";
+      if (!/^[0-9a-f]{64}$/.test(peerPubHex) || !plaintext || plaintext.length > 65535) {
+        self.postMessage({ id, ok: false, error: "NIP44_BAD_ARGS" });
+        return;
+      }
+      const sharedHex = signerAbi.call("SECP_ECDH", { skHex: nostrSkHex, peerPubHex }).sharedHex;
+      const ckHex = signerAbi.call("NIP44_CONVERSATION_KEY", { sharedHex }).keyHex;
+      const nonce = new Uint8Array(32);
+      self.crypto.getRandomValues(nonce);
+      const ptHex = bytesToHex(utf8Bytes(plaintext));
+      const payloadHex = signerAbi.call("NIP44_ENCRYPT", {
+        plaintextHex: ptHex,
+        ckHex,
+        nonceHex: bytesToHex(nonce)
+      }).payloadHex;
+      let bin = "";
+      for (let i = 0; i < payloadHex.length; i += 2) {
+        bin += String.fromCharCode(parseInt(payloadHex.slice(i, i + 2), 16));
+      }
+      self.postMessage({ id, ok: true, ciphertext: self.btoa(bin) });
+      return;
+    }
+    if (op === "NOSTR_NIP44_DECRYPT") {
+      if (!signerAbi || !nostrSkHex) {
+        self.postMessage({ id, ok: false, error: "WASM_NOT_READY" });
+        return;
+      }
+      const peerPubHex = String((payload && payload.peerPubHex) || "").toLowerCase();
+      const ctB64 = String((payload && payload.ciphertext) || "");
+      if (!/^[0-9a-f]{64}$/.test(peerPubHex) || !ctB64 || ctB64.length > 131072 || ctB64[0] === "#") {
+        self.postMessage({ id, ok: false, error: "NIP44_BAD_ARGS" });
+        return;
+      }
+      const bin = self.atob(ctB64);
+      if (bin.length < 99 || bin.charCodeAt(0) !== 2) {
+        self.postMessage({ id, ok: false, error: "NIP44_BAD_PAYLOAD" });
+        return;
+      }
+      let payloadHex = "";
+      for (let i = 0; i < bin.length; i++) {
+        payloadHex += bin.charCodeAt(i).toString(16).padStart(2, "0");
+      }
+      const sharedHex = signerAbi.call("SECP_ECDH", { skHex: nostrSkHex, peerPubHex }).sharedHex;
+      const ckHex = signerAbi.call("NIP44_CONVERSATION_KEY", { sharedHex }).keyHex;
+      const plainHex = signerAbi.call("NIP44_DECRYPT", { payloadHex, ckHex }).plaintextHex;
+      const outBytes = new Uint8Array(plainHex.length / 2);
+      for (let i = 0; i < outBytes.length; i++) {
+        outBytes[i] = parseInt(plainHex.slice(i * 2, i * 2 + 2), 16);
+      }
+      const plaintext = new TextDecoder("utf-8", { fatal: true }).decode(outBytes);
+      self.postMessage({ id, ok: true, plaintext });
+      return;
+    }
     if (op === "RECEIPT_CODE") {
       if (!payload || !payload.tradeId) {
         self.postMessage({ id, ok: false, error: "TRADE_ID_REQUIRED" });

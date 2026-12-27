@@ -33,7 +33,9 @@ export const SIGNER_OPS = new Set([
   "NIP44_ENCRYPT",
   "NIP44_DECRYPT",
   "MONERO_DERIVE_OUTPUT_KEY",
-  "MONERO_TX_HASH"
+  "MONERO_TX_HASH",
+  "TX_NECESSARY_FEE",
+  "VERIFY_FEE_OUTPUT"
 ]);
 function hexToBytes(hex) {
   if (typeof hex !== "string" || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
@@ -464,6 +466,28 @@ export function createSignerAbi(e) {
         ex.xmr_monero_tx_hash(p[0], tx.length, o, cap)
       );
       return { txidHex: toHex(out) };
+    }
+    if (op === "TX_NECESSARY_FEE") {
+      const tx = hexToBytes(payload.txHex);
+      const out = abiCall([tx], 16, (ex, p, o, cap) =>
+        ex.xmr_tx_necessary_fee(p[0], tx.length, o, cap)
+      );
+      if (out.length !== 8) throw new Error("TX_NECESSARY_FEE_BAD_LEN");
+      return { minerFee: u64le(out, 0).toString() };
+    }
+    if (op === "VERIFY_FEE_OUTPUT") {
+      const tx = hexToBytes(payload.txHex);
+      const fk = hexToBytes(payload.feeTxKeyHex);
+      const addr = enc.encode(String(payload.feeAddress || ""));
+      const out = abiCall([tx, fk, addr], 64, (ex, p, o, cap) =>
+        ex.xmr_verify_fee_output(p[0], tx.length, p[1], fk.length, p[2], addr.length, o, cap)
+      );
+      if (out.length !== 41) throw new Error("VERIFY_FEE_OUTPUT_BAD_LEN");
+      return {
+        txidHex: toHex(out.subarray(0, 32)),
+        feeAmountAtomic: u64le(out, 32).toString(),
+        exclusive: out[40] === 1
+      };
     }
     throw new Error(`UNKNOWN_SIGNER_OP: ${op}`);
   }

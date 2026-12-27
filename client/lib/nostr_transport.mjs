@@ -11,6 +11,7 @@ export const CLEARNET_RELAYS = [
   "wss://relay.damus.io"
 ];
 export const TOR_RELAYS = [
+  "ws://i3shdwlvnapgyl4vd4g3qm35tbmteor3khwcjhbfejpfvtuanketjiid.onion",
   "wss://transport.monerosouk.com",
   "wss://relay.monostr.com",
   "wss://relay.primal.net",
@@ -108,6 +109,8 @@ export function buildNip69OrderTemplate({
   rails = [],
   amountMin,
   amountMax,
+  minXmr = null,
+  maxXmr = null,
   marginBps = 0,
   pricingMode = "FLOATING_SPOT",
   floorPriceFiat = null,
@@ -166,6 +169,8 @@ export function buildNip69OrderTemplate({
       rail: pmList[0],
       amountMin: Number(amountMin),
       amountMax: Number(amountMax),
+      minXmr: minXmr != null && Number.isFinite(Number(minXmr)) && Number(minXmr) > 0 ? Number(minXmr) : null,
+      maxXmr: maxXmr != null && Number.isFinite(Number(maxXmr)) && Number(maxXmr) > 0 ? Number(maxXmr) : null,
       marginBps: Number(marginBps || 0),
       pricingMode,
       floorPriceFiat: floorPriceFiat != null && floorPriceFiat !== "" ? Number(floorPriceFiat) : null,

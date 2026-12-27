@@ -1,0 +1,6 @@
+MoneroSouk v0.3.0-beta.2:
+- 13-rank trade-limit ladder (0.20 XMR Starter to Sultan Unlimited) with two-party bound
+- 43 procedural rank badges, 11 automated achievement badges, and Profile roadmap
+- Live RingCT fee-output proofs (VERIFY_FEE_OUTPUT) for wash-resistant reputation
+- Automatic Nostr Maker/Taker matching, multi-room chat watcher, and Tor .onion relay
+- GrapheneOS foreground trade connection guard, heads-up alerts, SPA back gesture, and 26 locales

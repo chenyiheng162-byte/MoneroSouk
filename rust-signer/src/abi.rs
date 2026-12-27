@@ -1800,6 +1800,9 @@ pub fn sign_share(handle: u32, others: &[u8], msg: &[u8]) -> Result<Vec<u8>, i32
   let mut frames = parse_frames(others)?;
   let mut map: HashMap<Participant, Preprocess<Ed25519, _>> = HashMap::new();
   for (id, body) in frames.drain(..) {
+    if id == 0 || id > crate::PARTICIPANTS_N {
+      return Err(E_FORMAT);
+    }
     let pp = machine.read_preprocess(&mut &body[..]).map_err(|_| E_FORMAT)?;
     if map.insert(p(id), pp).is_some() {
       return Err(E_FORMAT);
@@ -1824,6 +1827,9 @@ pub fn sign_complete(handle: u32, shares: &[u8]) -> Result<Vec<u8>, i32> {
   let mut frames = parse_frames(shares)?;
   let mut map = HashMap::new();
   for (id, body) in frames.drain(..) {
+    if id == 0 || id > crate::PARTICIPANTS_N {
+      return Err(E_FORMAT);
+    }
     let share = machine.read_share(&mut &body[..]).map_err(|_| E_FORMAT)?;
     if map.insert(p(id), share).is_some() {
       return Err(E_FORMAT);
@@ -1962,6 +1968,20 @@ pub fn tx_share(handle: u32, others: &[u8]) -> Result<Vec<u8>, i32> {
 }
 
 /// Complete a threshold transaction: returns `txid 32 | Transaction bytes`.
+/// Parse a serialized `SignableTransaction` and return its exact `necessary_fee()` in piconero.
+pub fn tx_necessary_fee(txblob: &[u8]) -> Result<u64, i32> {
+  let mut tx_rd = &txblob[..];
+  let tx = SignableTransaction::read(&mut tx_rd).map_err(|_| E_FORMAT)?;
+  if !tx_rd.is_empty() {
+    return Err(E_FORMAT);
+  }
+  let fee = tx.necessary_fee();
+  if fee == 0 || fee > MAX_MINER_FEE_PICONERO {
+    return Err(E_CRYPTO);
+  }
+  Ok(fee)
+}
+
 pub fn tx_complete(handle: u32, shares: &[u8]) -> Result<Vec<u8>, i32> {
   let party = tx_take(handle).ok_or(E_SESSION)?;
   let machine = match party {
@@ -1974,6 +1994,9 @@ pub fn tx_complete(handle: u32, shares: &[u8]) -> Result<Vec<u8>, i32> {
   let mut frames = parse_frames(shares)?;
   let mut map = HashMap::new();
   for (id, body) in frames.drain(..) {
+    if id == 0 || id > crate::PARTICIPANTS_N {
+      return Err(E_FORMAT);
+    }
     let share = machine.read_share(&mut &body[..]).map_err(|_| E_FORMAT)?;
     if map.insert(p(id), share).is_some() {
       return Err(E_FORMAT);
@@ -2364,6 +2387,14 @@ pub extern "C" fn xmr_monero_tx_hash(tx_ptr: u32, tx_len: u32, out: u32, cap: u3
 #[no_mangle]
 pub extern "C" fn xmr_build_live_input(tx_ptr: u32, tx_len: u32, view_ptr: u32, view_len: u32, spend_ptr: u32, spend_len: u32, ring_ptr: u32, ring_len: u32, out: u32, cap: u32) -> i32 {
   emit(live_input::build_live_input(slice(tx_ptr, tx_len), slice(view_ptr, view_len), slice(spend_ptr, spend_len), slice(ring_ptr, ring_len)), out, cap)
+}
+#[no_mangle]
+pub extern "C" fn xmr_tx_necessary_fee(tx_ptr: u32, tx_len: u32, out: u32, cap: u32) -> i32 {
+  emit(tx_necessary_fee(slice(tx_ptr, tx_len)).map(|f| f.to_le_bytes().to_vec()), out, cap)
+}
+#[no_mangle]
+pub extern "C" fn xmr_verify_fee_output(tx_ptr: u32, tx_len: u32, fk_ptr: u32, fk_len: u32, addr_ptr: u32, addr_len: u32, out: u32, cap: u32) -> i32 {
+  emit(live_input::verify_fee_output(slice(tx_ptr, tx_len), slice(fk_ptr, fk_len), slice(addr_ptr, addr_len)), out, cap)
 }
 
 #[allow(clippy::too_many_arguments)]

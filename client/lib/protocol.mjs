@@ -8,6 +8,191 @@ export const MAINNET_FEE_ADDRESS = "85EV6M5kTmkBpaSctZuGVcZ429VcJvgvAYsMaVchp4PL
 export const PROTOCOL_FEE_ADDRESS = MAINNET_FEE_ADDRESS;
 export const MAX_BETA_TRADE_XMR = 1;
 export const MAX_BETA_TRADE_PICONERO = BigInt(MAX_BETA_TRADE_XMR) * PICONERO;
+export const MAX_PROTOCOL_TRADE_XMR = 10_000;
+export const MAX_PROTOCOL_TRADE_PICONERO = BigInt(MAX_PROTOCOL_TRADE_XMR) * PICONERO;
+export const ROMAN_SUBLEVELS = Object.freeze(["", "I", "II", "III", "IV", "V"]);
+export const TRADE_RANKS = Object.freeze([
+  Object.freeze({ index: 0, key: "starter", name: "Starter", trades: 0, weeks: 0, days: 0, maxXmr: 0.2, levels: 0, unlimited: false }),
+  Object.freeze({ index: 1, key: "bronze", name: "Bronze", trades: 1, weeks: 1, days: 7, maxXmr: 0.3, levels: 2, unlimited: false }),
+  Object.freeze({ index: 2, key: "iron", name: "Iron", trades: 2, weeks: 2, days: 14, maxXmr: 0.4, levels: 2, unlimited: false }),
+  Object.freeze({ index: 3, key: "steel", name: "Steel", trades: 6, weeks: 3, days: 21, maxXmr: 0.6, levels: 2, unlimited: false }),
+  Object.freeze({ index: 4, key: "obsidian", name: "Obsidian", trades: 8, weeks: 4, days: 28, maxXmr: 0.8, levels: 2, unlimited: false }),
+  Object.freeze({ index: 5, key: "silver", name: "Silver", trades: 10, weeks: 5, days: 35, maxXmr: 1.0, levels: 3, unlimited: false }),
+  Object.freeze({ index: 6, key: "gold", name: "Gold", trades: 20, weeks: 6, days: 42, maxXmr: 2.0, levels: 3, unlimited: false }),
+  Object.freeze({ index: 7, key: "platinum", name: "Platinum", trades: 30, weeks: 8, days: 56, maxXmr: 3.0, levels: 3, unlimited: false }),
+  Object.freeze({ index: 8, key: "emerald", name: "Emerald", trades: 40, weeks: 12, days: 84, maxXmr: 4.0, levels: 4, unlimited: false }),
+  Object.freeze({ index: 9, key: "ruby", name: "Ruby", trades: 50, weeks: 16, days: 112, maxXmr: 5.0, levels: 4, unlimited: false }),
+  Object.freeze({ index: 10, key: "diamond", name: "Diamond", trades: 75, weeks: 25, days: 175, maxXmr: 7.5, levels: 4, unlimited: false }),
+  Object.freeze({ index: 11, key: "red-diamond", name: "Red Diamond", trades: 100, weeks: 52, days: 364, maxXmr: 10.0, levels: 4, unlimited: false }),
+  Object.freeze({ index: 12, key: "master", name: "Master", trades: 250, weeks: 75, days: 525, maxXmr: 25.0, levels: 5, unlimited: false }),
+  Object.freeze({ index: 13, key: "sultan", name: "Sultan", trades: 500, weeks: 104, days: 728, maxXmr: 10_000, levels: 5, unlimited: true })
+]);
+export function activeWeeksSince(firstTradeSettledAtUnix, nowUnixSec = Math.floor(Date.now() / 1000)) {
+  const first = Number(firstTradeSettledAtUnix || 0);
+  if (!(first > 0)) return 0;
+  return Math.max(0, (Number(nowUnixSec) - first) / (7 * 86400));
+}
+function resolveActiveWeeks({ firstTradeSettledAtUnix = null, ageDays = null, nowUnixSec = Math.floor(Date.now() / 1000) } = {}) {
+  if (ageDays != null && Number.isFinite(Number(ageDays)) && Number(ageDays) >= 0) {
+    const fromFirst = activeWeeksSince(firstTradeSettledAtUnix, nowUnixSec);
+    return Math.max(fromFirst, Number(ageDays) / 7);
+  }
+  return activeWeeksSince(firstTradeSettledAtUnix, nowUnixSec);
+}
+export function rankForTrader({
+  completedTrades = 0,
+  firstTradeSettledAtUnix = null,
+  ageDays = null,
+  nowUnixSec = Math.floor(Date.now() / 1000)
+} = {}) {
+  const trades = Math.max(0, Number(completedTrades || 0));
+  const weeks = resolveActiveWeeks({ firstTradeSettledAtUnix, ageDays, nowUnixSec });
+  let current = TRADE_RANKS[0];
+  for (const rank of TRADE_RANKS) {
+    if (trades >= rank.trades && weeks + 1e-9 >= rank.weeks) current = rank;
+  }
+  return current;
+}
+export function rankProgressForTrader({
+  completedTrades = 0,
+  firstTradeSettledAtUnix = null,
+  ageDays = null,
+  nowUnixSec = Math.floor(Date.now() / 1000)
+} = {}) {
+  const trades = Math.max(0, Math.floor(Number(completedTrades || 0)));
+  const weeks = resolveActiveWeeks({ firstTradeSettledAtUnix, ageDays, nowUnixSec });
+  const days = Math.floor(weeks * 7 + 1e-9);
+  const rank = rankForTrader({ completedTrades: trades, firstTradeSettledAtUnix, ageDays, nowUnixSec });
+  const nextRank = TRADE_RANKS[rank.index + 1] || null;
+  let sublevel = 0;
+  let globalSublevel = 0;
+  if (rank.levels > 0) {
+    let priorLevels = 0;
+    for (let i = 1; i < rank.index; i++) priorLevels += TRADE_RANKS[i].levels;
+    const tradeSpan = nextRank ? Math.max(1, nextRank.trades - rank.trades) : 500;
+    const weekSpan = nextRank ? Math.max(1, nextRank.weeks - rank.weeks) : 104;
+    const tradeFrac = Math.min(0.999999, Math.max(0, (trades - rank.trades) / tradeSpan));
+    const weekFrac = Math.min(0.999999, Math.max(0, (weeks - rank.weeks) / weekSpan));
+    const jointProgress = Math.min(tradeFrac, weekFrac);
+    sublevel = 1 + Math.min(rank.levels - 1, Math.floor(jointProgress * rank.levels));
+    globalSublevel = priorLevels + sublevel;
+  }
+  return {
+    rank,
+    nextRank,
+    sublevel,
+    roman: ROMAN_SUBLEVELS[sublevel] || "",
+    globalSublevel,
+    completedTrades: trades,
+    activeDays: days,
+    activeWeeks: weeks,
+    tradesRemaining: nextRank ? Math.max(0, nextRank.trades - trades) : 0,
+    daysRemaining: nextRank ? Math.max(0, Math.ceil(nextRank.days - weeks * 7)) : 0
+  };
+}
+export function evaluateTwoPartyTradeLimit({
+  amountXmr,
+  offerMaxXmr = MAX_PROTOCOL_TRADE_XMR,
+  makerTrades = 0,
+  makerFirstTradeAtUnix = null,
+  makerAgeDays = null,
+  takerTrades = 0,
+  takerFirstTradeAtUnix = null,
+  takerAgeDays = null,
+  nowUnixSec = Math.floor(Date.now() / 1000)
+} = {}) {
+  const xmr = Number(amountXmr);
+  const makerRank = rankForTrader({
+    completedTrades: makerTrades,
+    firstTradeSettledAtUnix: makerFirstTradeAtUnix,
+    ageDays: makerAgeDays,
+    nowUnixSec
+  });
+  const takerRank = rankForTrader({
+    completedTrades: takerTrades,
+    firstTradeSettledAtUnix: takerFirstTradeAtUnix,
+    ageDays: takerAgeDays,
+    nowUnixSec
+  });
+  const rawOffer = offerMaxXmr != null && Number.isFinite(Number(offerMaxXmr)) && Number(offerMaxXmr) > 0
+    ? Number(offerMaxXmr)
+    : MAX_PROTOCOL_TRADE_XMR;
+  const offerCapXmr = Math.min(MAX_PROTOCOL_TRADE_XMR, rawOffer);
+  const makerCapXmr = makerRank.maxXmr;
+  const takerCapXmr = takerRank.maxXmr;
+  const maxAllowedXmr = Math.min(offerCapXmr, makerCapXmr, takerCapXmr);
+  let limitingParty = "OFFER_MAX";
+  if (takerCapXmr <= makerCapXmr && takerCapXmr <= offerCapXmr) limitingParty = "TAKER_RANK";
+  else if (makerCapXmr <= offerCapXmr) limitingParty = "MAKER_RANK";
+  if (!(xmr > 0) || xmr > maxAllowedXmr + 1e-9) {
+    const reason = limitingParty === "TAKER_RANK"
+      ? "TAKER_RANK_LIMIT_EXCEEDED"
+      : limitingParty === "MAKER_RANK"
+        ? "MAKER_RANK_LIMIT_EXCEEDED"
+        : "OFFER_MAX_EXCEEDED";
+    return {
+      allowed: false,
+      reason,
+      limitingParty,
+      maxAllowedXmr,
+      offerMaxXmr: offerCapXmr,
+      makerCapXmr,
+      takerCapXmr,
+      makerRank,
+      takerRank
+    };
+  }
+  return {
+    allowed: true,
+    reason: null,
+    limitingParty,
+    maxAllowedXmr,
+    offerMaxXmr: offerCapXmr,
+    makerCapXmr,
+    takerCapXmr,
+    makerRank,
+    takerRank
+  };
+}
+export function evaluateTradeLimit({
+  amountXmr,
+  completedTrades = 0,
+  firstTradeSettledAtUnix = null,
+  ageDays = null,
+  nowUnixSec = Math.floor(Date.now() / 1000),
+  maxXmr = null,
+  offerMaxXmr = null,
+  makerCapXmr = null,
+  counterpartyCompletedTrades = null,
+  counterpartyFirstTradeSettledAtUnix = null,
+  counterpartyAgeDays = null
+} = {}) {
+  const xmr = Number(amountXmr);
+  const rank = rankForTrader({ completedTrades, firstTradeSettledAtUnix, ageDays, nowUnixSec });
+  let cap = rank.maxXmr;
+  if (maxXmr != null && Number.isFinite(Number(maxXmr)) && Number(maxXmr) > 0) {
+    cap = Math.min(cap, Number(maxXmr));
+  }
+  if (offerMaxXmr != null && Number.isFinite(Number(offerMaxXmr)) && Number(offerMaxXmr) > 0) {
+    cap = Math.min(cap, Number(offerMaxXmr));
+  }
+  let peerRank = null;
+  if (makerCapXmr != null && Number.isFinite(Number(makerCapXmr)) && Number(makerCapXmr) > 0) {
+    cap = Math.min(cap, Number(makerCapXmr));
+  } else if (counterpartyCompletedTrades != null) {
+    peerRank = rankForTrader({
+      completedTrades: counterpartyCompletedTrades,
+      firstTradeSettledAtUnix: counterpartyFirstTradeSettledAtUnix,
+      ageDays: counterpartyAgeDays,
+      nowUnixSec
+    });
+    cap = Math.min(cap, peerRank.maxXmr);
+  }
+  if (!(xmr > 0) || xmr > cap + 1e-9) {
+    return { allowed: false, reason: "TRADE_LIMIT_EXCEEDED", maxAllowedXmr: cap, rank, peerRank };
+  }
+  return { allowed: true, maxAllowedXmr: cap, rank, peerRank };
+}
 export const TIER0_MAX_XMR = 0.15;
 export const TIER0_MAX_PICONERO = 150_000_000_000n;
 export const TIER0_WINDOW_MINS = 30;
@@ -45,7 +230,7 @@ function buildFeeSplit({
 }) {
   const P = BigInt(principalPiconero);
   const minerFee = BigInt(minerFeePiconero);
-  enforceBetaTradeCap({ principalPiconero: P });
+  if (P > MAX_PROTOCOL_TRADE_PICONERO) throw new Error("TRADE_LIMIT_EXCEEDED");
   assertMainnetAddress(recipientAddr);
   assertMainnetAddress(feeAddress);
   if (P <= minerFee) throw new Error("PRINCIPAL_BELOW_MINER_FEE");
@@ -351,7 +536,7 @@ function canonicalContract(input) {
   if (out.protocolFeeAddress !== MAINNET_FEE_ADDRESS) throw new Error("BAD_PROTOCOL_FEE_ADDRESS");
   if (out.feeBps !== PROTOCOL_FEE_BPS_NUM) throw new Error("BAD_FEE_BPS");
   if (!/^\d+$/.test(out.amountAtomic) || BigInt(out.amountAtomic) <= 0n) throw new Error("BAD_AMOUNT_ATOMIC");
-  enforceBetaTradeCap({ principalPiconero: BigInt(out.amountAtomic) });
+  if (BigInt(out.amountAtomic) > MAX_PROTOCOL_TRADE_PICONERO) throw new Error("TRADE_LIMIT_EXCEEDED");
   if (!Number.isInteger(out.paymentWindowSec) || out.paymentWindowSec <= 0) throw new Error("BAD_PAYMENT_WINDOW");
   return out;
 }
@@ -405,7 +590,7 @@ export function computeDualDepositEscrow({
 }) {
   const P = BigInt(principalPiconero);
   const minerFee = BigInt(minerFeePiconero);
-  enforceBetaTradeCap({ principalPiconero: P });
+  if (P > MAX_PROTOCOL_TRADE_PICONERO) throw new Error("TRADE_LIMIT_EXCEEDED");
   assertMainnetAddress(buyerPayoutAddress);
   assertMainnetAddress(sellerRefundAddress);
   if (feeAddress !== PROTOCOL_FEE_ADDRESS) throw new Error("BAD_FEE_ADDRESS");
@@ -637,7 +822,7 @@ export function isWholeRoundFiatAmount(amount, decimals = 2) {
 export function validateTradeXmrInput(rawXmr, {
   spotFiatRate = null,
   fiatDecimals = 2,
-  maxXmr = MAX_BETA_TRADE_XMR,
+  maxXmr = MAX_PROTOCOL_TRADE_XMR,
   rejectWholeFiat = false
 } = {}) {
   const str = String(rawXmr ?? "").trim();
@@ -849,7 +1034,12 @@ export function sortRailsByOfferCount(baseRails = [], activeOffers = []) {
   for (const o of activeOffers || []) {
     const list = Array.isArray(o?.rails) && o.rails.length ? o.rails : (o?.rail ? [o.rail] : []);
     for (const raw of list) {
-      const key = o?.isCustomRail ? normalizeCustomRailName(raw) : String(raw || "").trim();
+      let key;
+      try {
+        key = o?.isCustomRail ? normalizeCustomRailName(raw) : String(raw || "").trim();
+      } catch (_) {
+        continue;
+      }
       if (!key) continue;
       counts.set(key, (counts.get(key) || 0) + 1);
     }
