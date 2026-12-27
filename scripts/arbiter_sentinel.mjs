@@ -141,7 +141,9 @@ export async function startArbiterSentinel({
   portalUrl = "https://monerosouk.com/arbiter/",
   sendAlert = null,
   maxConcurrentDkgs = 4,
-  maxStoredTrades = 512
+  maxStoredTrades = 512,
+  maxGlobalInvitesPerMin = 16,
+  dkgTimeoutMs = 30000
 }) {
   if (!/^[0-9a-f]{64}$/i.test(String(secretHex || ""))) throw new Error("SENTINEL_BAD_SECRET_KEY");
   if (!stateDir) throw new Error("SENTINEL_STATE_DIR_REQUIRED");
@@ -159,6 +161,7 @@ export async function startArbiterSentinel({
   const alertedTrades = new Set();
   const inflight = new Set();
   const partyInviteWindow = new Map();
+  let globalInviteTimes = [];
   let activeDkgs = 0;
 
   function indexTradeRecord(rec) {
@@ -201,18 +204,27 @@ export async function startArbiterSentinel({
     return true;
   }
 
-  function evictStaleTradesIfNeeded() {
+  function removeTradeRecord(t) {
+    trades.delete(t.tradeId);
+    unindexTradeRecord(t);
+    try { fs.unlinkSync(path.join(tradesDir, `${safeFileSlug(t.tradeId)}.json`)); } catch (_) {}
+  }
+
+  function evictStaleTradesIfNeeded(pairKey = "") {
+    if (pairKey) {
+      const pairMatches = [...trades.values()]
+        .filter((t) => !alertedTrades.has(t.tradeId) && `${t.contract?.buyerNostrPub}:${t.contract?.sellerNostrPub}` === pairKey)
+        .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+      while (pairMatches.length >= 4) {
+        removeTradeRecord(pairMatches.shift());
+      }
+    }
     if (trades.size < maxStoredTrades) return;
-    const cutoff = Math.floor(Date.now() / 1000) - 7 * 86400;
     const ordered = [...trades.values()].sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
     for (const t of ordered) {
       if (trades.size < maxStoredTrades) break;
       if (alertedTrades.has(t.tradeId)) continue;
-      if (Number(t.createdAt || 0) < cutoff) {
-        trades.delete(t.tradeId);
-        unindexTradeRecord(t);
-        try { fs.unlinkSync(path.join(tradesDir, `${safeFileSlug(t.tradeId)}.json`)); } catch (_) {}
-      }
+      removeTradeRecord(t);
     }
   }
 
@@ -254,8 +266,12 @@ export async function startArbiterSentinel({
     if (activeDkgs >= maxConcurrentDkgs) return;
     const sender = String((ev && ev.pubkey) || "").toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(sender)) return;
+    const nowAdm = Date.now();
+    globalInviteTimes = globalInviteTimes.filter((t) => nowAdm - t < 60000);
+    if (globalInviteTimes.length >= maxGlobalInvitesPerMin) return;
     const senderBusy = senderActiveDkgs.get(sender) || 0;
     if (senderBusy >= 2 || !checkPartyRateLimit(`sender:${sender}`, 6)) return;
+    globalInviteTimes.push(nowAdm);
 
     inflight.add(tradeId);
     activeDkgs += 1;
@@ -274,10 +290,13 @@ export async function startArbiterSentinel({
         contract.sellerNostrPub
       ].map((x) => String(x || "").toLowerCase());
       if (!allowedSenders.includes(sender)) throw new Error("INVITE_SENDER_NOT_CONTRACT_PARTY");
+      if (contract.buyerNostrPub === contract.sellerNostrPub || contract.buyerRoomPubHex === contract.sellerRoomPubHex) {
+        throw new Error("INVITE_SELF_TRADE_REJECTED");
+      }
       if (!checkPartyRateLimit(contract.buyerNostrPub) || !checkPartyRateLimit(contract.sellerNostrPub)) {
         throw new Error("INVITE_PARTY_RATE_LIMITED");
       }
-      evictStaleTradesIfNeeded();
+      evictStaleTradesIfNeeded(`${contract.buyerNostrPub}:${contract.sellerNostrPub}`);
       if (trades.size >= maxStoredTrades) throw new Error("SENTINEL_STORE_FULL");
       if (contract.tradeId !== tradeId) throw new Error("INVITE_TRADE_ID_MISMATCH");
       if (contract.arbiterNostrPub !== pubHex) throw new Error("INVITE_WRONG_ARBITER");
@@ -325,7 +344,13 @@ export async function startArbiterSentinel({
         await client.publish(signedAccept);
       }
 
-      const fin = await ceremony.runDkg();
+      let dkgTimer = null;
+      const fin = await Promise.race([
+        ceremony.runDkg(),
+        new Promise((_, rej) => { dkgTimer = setTimeout(() => rej(new Error("SENTINEL_DKG_TIMEOUT")), dkgTimeoutMs); })
+      ]).finally(() => {
+        if (dkgTimer) clearTimeout(dkgTimer);
+      });
       ceremony.detach();
       const record = {
         tradeId,
@@ -396,7 +421,9 @@ export async function startArbiterSentinel({
           signer
         });
         if (!Array.isArray(trade.chatMessages)) trade.chatMessages = [];
-        if (!trade.chatMessages.some((m) => m.msgId === message.msgId) && trade.chatMessages.length < 200) {
+        const curBytes = JSON.stringify(trade.chatMessages).length;
+        const msgCap = alertedTrades.has(tid) ? 200 : 40;
+        if (!trade.chatMessages.some((m) => m.msgId === message.msgId) && trade.chatMessages.length < msgCap && curBytes < 262144) {
           trade.chatMessages.push(message);
           trade.chatMessages.sort((a, b) => a.createdAt - b.createdAt);
           persistTrade(trade);

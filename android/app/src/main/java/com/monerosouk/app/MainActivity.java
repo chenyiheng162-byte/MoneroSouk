@@ -230,10 +230,12 @@ public class MainActivity extends Activity {
 
     private void captureTradeIntent(Intent intent) {
         if (intent == null) return;
+        String tok = intent.getStringExtra(TradeGuardService.EXTRA_INTENT_TOKEN);
         String tid = intent.getStringExtra(TradeGuardService.EXTRA_TRADE_ID);
-        if (tid != null && !tid.isEmpty()) {
+        intent.removeExtra(TradeGuardService.EXTRA_INTENT_TOKEN);
+        intent.removeExtra(TradeGuardService.EXTRA_TRADE_ID);
+        if (TradeGuardService.INTERNAL_INTENT_TOKEN.equals(tok) && tid != null && !tid.isEmpty()) {
             pendingOpenTradeId = tid.replaceAll("[^A-Za-z0-9_-]", "");
-            intent.removeExtra(TradeGuardService.EXTRA_TRADE_ID);
         }
     }
 

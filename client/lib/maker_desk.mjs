@@ -608,6 +608,26 @@ export async function evaluateFeeAnchoredReputation({
     const usedOnion = body.usedOnion === true;
     const isBeta = body.isBeta !== false;
 
+    const disputedAuthors = new Set(body.disputed === true ? [authorPub] : []);
+    let rulingAttested = false;
+    if (body.disputed === true && body.arbiterRuling && typeof body.arbiterRuling === "object") {
+      const r = body.arbiterRuling;
+      const arbPub = String(r.arbiterNostrPub || "").toLowerCase();
+      const rDigest = String(r.rulingDigestHex || "").toLowerCase();
+      const rSig = String(r.rulingSigHex || "").toLowerCase();
+      if (
+        /^[0-9a-f]{64}$/.test(arbPub)
+        && arbPub !== buyerPub
+        && arbPub !== sellerPub
+        && String(r.contractDigestHex || "").toLowerCase() === digestHex
+        && /^[0-9a-f]{64}$/.test(rDigest)
+        && /^[0-9a-f]{128}$/.test(rSig)
+      ) {
+        const rOk = await signer("BIP340_VERIFY", { pubHex: arbPub, msgHex: rDigest, sigHex: rSig });
+        rulingAttested = Boolean(rOk && rOk.valid);
+      }
+    }
+
     if (!settledByTxid.has(txid)) {
       globalSeenContracts.set(digestHex, txid);
       settledByTxid.set(txid, {
@@ -616,7 +636,9 @@ export async function evaluateFeeAnchoredReputation({
         buyerPub,
         sellerPub,
         principal,
-        disputed: body.disputed === true,
+        disputedAuthors,
+        rulingAttested,
+        disputed: rulingAttested,
         createdAt: evTs,
         settledAt: blockTs > 0 ? blockTs : evTs,
         currency,
@@ -626,7 +648,12 @@ export async function evaluateFeeAnchoredReputation({
       });
     } else {
       const prev = settledByTxid.get(txid);
-      if (body.disputed === true) prev.disputed = true;
+      if (body.disputed === true) prev.disputedAuthors.add(authorPub);
+      if (rulingAttested) prev.rulingAttested = true;
+      prev.disputed = Boolean(
+        prev.rulingAttested
+        || (prev.disputedAuthors.has(prev.buyerPub) && prev.disputedAuthors.has(prev.sellerPub))
+      );
       if (!prev.currency && currency) prev.currency = currency;
       if (prev.turnSec == null && turnSec != null) prev.turnSec = turnSec;
       if (usedOnion) prev.usedOnion = true;

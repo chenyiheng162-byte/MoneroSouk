@@ -119,7 +119,7 @@ fn prompt_line(prompt: &str) -> Result<String, String> {
 }
 
 fn print_help() {
-    println!("monerosouk v0.3.0-beta.2 - Non-custodial 2-of-3 Monero P2P Terminal Client");
+    println!("monerosouk v0.3.0-beta.3 - Non-custodial 2-of-3 Monero P2P Terminal Client");
     println!();
     println!("START HERE (GUIDED ONE-STEP-AT-A-TIME FLOW):");
     println!("  monerosouk --tor 127.0.0.1:9050 wizard");
@@ -170,7 +170,7 @@ fn print_manpage() {
     println!("    2. Two-Stage Timers: Standard bank rails use a 5-day arrival timer (1 hour");
     println!("       for SEPA Instant). Once the seller confirms funds received, a separate");
     println!("       4-day hold timer runs to guard against bank clawbacks.");
-    println!("    3. 13-Rank Ladder & Two-Party Bound min(offerMax, makerCap, takerCap):");
+    println!("    3. 13-Rank Trade Limit Ladder (bounded by both traders' unlocked ranks):");
     println!("       Starter 0.20 XMR (0t/0d), Bronze 0.30 (1t/7d), Iron 0.40 (2t/14d),");
     println!("       Steel 0.60 (6t/21d), Obsidian 0.80 (8t/28d), Silver 1.00 (10t/35d),");
     println!("       Gold 2.00 (20t/42d), Platinum 3.00 (30t/56d), Emerald 4.00 (40t/84d),");
@@ -601,7 +601,7 @@ fn run() -> Result<(), String> {
             println!("{}", serde_json::to_string(&res).unwrap());
         }
         "tui" => {
-            println!("\x1b[1;33mMoneroSouk Terminal Order Book v0.3.0-beta.2\x1b[0m (Tor: {})", tor.as_deref().unwrap_or("direct"));
+            println!("\x1b[1;33mMoneroSouk Terminal Order Book v0.3.0-beta.3\x1b[0m (Tor: {})", tor.as_deref().unwrap_or("direct"));
             let mut filter_cur: Option<String> = None;
             loop {
                 let mut f = json!({ "kinds": [KIND_P2P_ORDER], "#t": [OFFER_NAMESPACE], "limit": 50 });

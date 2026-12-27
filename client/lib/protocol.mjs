@@ -886,38 +886,70 @@ export function evaluateBisqTradeLimit({
   return { allowed: true, tier: "FULL_BETA_1_XMR", maxAllowedXmr: MAX_BETA_TRADE_XMR };
 }
 
+export const EXACT_DIRECT_ANON_RAILS = Object.freeze(new Set([
+  "CASH_IN_PERSON", "CASH IN PERSON", "CASH IN PERSON (BALI / JAKARTA)",
+  "CASH IN PERSON (TH)", "CASH IN PERSON (TOKYO / OSAKA)",
+  "CARDLESS", "CARDLESS ATM", "CARDLESS_ATM",
+  "BITCOIN CASH ON-CHAIN", "BITCOIN LIGHTNING", "BITCOIN ON-CHAIN",
+  "ETHEREUM / L2", "LITECOIN ON-CHAIN", "USDC (ON-CHAIN / L2)",
+  "USDT-ARBITRUM", "USDT-ERC20", "USDT-LIQUID", "USDT-POLYGON", "USDT-TRC20",
+  "USDT", "USDC", "BTC", "LTC", "ETH", "BCH", "LIGHTNING"
+]));
+
+export const EXACT_MAIL_ANON_RAILS = Object.freeze(new Set([
+  "CASH_BY_MAIL", "CASH BY MAIL", "CASH BY MAIL (TRACKED)",
+  "CASH IN PERSON / BY MAIL (EU)", "GOLD BULLION (TRACKED MAIL)", "SILVER BULLION (TRACKED MAIL)"
+]));
+
+export function normalizeRailToken(railIdOrName) {
+  return String(railIdOrName || "").toUpperCase().replace(/\s+/g, " ").trim();
+}
+
+export function isExactAnonymousRail(railIdOrName) {
+  const token = normalizeRailToken(railIdOrName);
+  if (!token || token.startsWith("CUSTOM:")) return false;
+  return EXACT_DIRECT_ANON_RAILS.has(token) || EXACT_MAIL_ANON_RAILS.has(token);
+}
+
 export function getRailTimingPolicy(railIdOrName) {
-  const token = String(railIdOrName || "").toUpperCase().trim();
-  if (token.includes("SEPA_INSTANT") || token.includes("SEPA INSTANT")) {
-    return {
-      isReversible: true,
-      requiresNameMatch: true,
-      arrivalWindowSec: INSTANT_BANK_ARRIVAL_SEC,
-      clawbackHoldSec: REVERSIBLE_CLAWBACK_HOLD_SEC,
-      totalMaxWindowSec: INSTANT_BANK_ARRIVAL_SEC + REVERSIBLE_CLAWBACK_HOLD_SEC
-    };
+  const token = normalizeRailToken(railIdOrName);
+  if (token && !token.startsWith("CUSTOM:")) {
+    if (EXACT_MAIL_ANON_RAILS.has(token)) {
+      const arrival = 10 * 86400;
+      return {
+        isReversible: false,
+        requiresNameMatch: false,
+        arrivalWindowSec: arrival,
+        clawbackHoldSec: 0,
+        totalMaxWindowSec: arrival
+      };
+    }
+    if (EXACT_DIRECT_ANON_RAILS.has(token)) {
+      const arrival = 90 * 60;
+      return {
+        isReversible: false,
+        requiresNameMatch: false,
+        arrivalWindowSec: arrival,
+        clawbackHoldSec: 0,
+        totalMaxWindowSec: arrival
+      };
+    }
+    if (token === "SEPA_INSTANT" || token === "SEPA INSTANT") {
+      return {
+        isReversible: true,
+        requiresNameMatch: true,
+        arrivalWindowSec: INSTANT_BANK_ARRIVAL_SEC,
+        clawbackHoldSec: REVERSIBLE_CLAWBACK_HOLD_SEC,
+        totalMaxWindowSec: INSTANT_BANK_ARRIVAL_SEC + REVERSIBLE_CLAWBACK_HOLD_SEC
+      };
+    }
   }
-  const reversibleKeywords = [
-    "SEPA", "ACH", "WISE", "REVOLUT", "BANK", "FPS", "FASTER PAYMENTS",
-    "INTERAC", "PAYID", "OSKO", "FURIKOMI", "IMPS", "SPEI", "ZELLE", "EFT", "PAYSHAP"
-  ];
-  const nonReversible = ["CASH_IN_PERSON", "CASH IN PERSON", "CASH_BY_MAIL", "CASH BY MAIL", "CARDLESS", "USDT", "USDC", "BTC", "LTC", "ETH", "BCH"];
-  if (!nonReversible.some((p) => token.includes(p)) && reversibleKeywords.some((p) => token.includes(p))) {
-    return {
-      isReversible: true,
-      requiresNameMatch: true,
-      arrivalWindowSec: STANDARD_BANK_ARRIVAL_SEC,
-      clawbackHoldSec: REVERSIBLE_CLAWBACK_HOLD_SEC,
-      totalMaxWindowSec: STANDARD_BANK_ARRIVAL_SEC + REVERSIBLE_CLAWBACK_HOLD_SEC
-    };
-  }
-  const arrival = token.includes("MAIL") ? 10 * 86400 : 90 * 60;
   return {
-    isReversible: false,
-    requiresNameMatch: false,
-    arrivalWindowSec: arrival,
-    clawbackHoldSec: 0,
-    totalMaxWindowSec: arrival
+    isReversible: true,
+    requiresNameMatch: true,
+    arrivalWindowSec: STANDARD_BANK_ARRIVAL_SEC,
+    clawbackHoldSec: REVERSIBLE_CLAWBACK_HOLD_SEC,
+    totalMaxWindowSec: STANDARD_BANK_ARRIVAL_SEC + REVERSIBLE_CLAWBACK_HOLD_SEC
   };
 }
 
@@ -950,6 +982,7 @@ export function resolvePrePaymentNameMismatch(tradeRecord, nowUnixSec, sellerDec
   if (decision === "RETURN_DEPOSIT") {
     tradeRecord.state = "MUTUAL_REFUND_READY";
     tradeRecord.mismatchResolution = "RETURN_DEPOSIT";
+    tradeRecord.cancelLocked = false;
   } else if (decision === "CLAIM_DEPOSIT") {
     tradeRecord.state = "SELLER_DEPOSIT_CLAIM_READY";
     tradeRecord.mismatchResolution = "CLAIM_DEPOSIT";

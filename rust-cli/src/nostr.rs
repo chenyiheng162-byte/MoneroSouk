@@ -77,35 +77,76 @@ pub fn format_margin_sentence(margin_bps: i64) -> String {
     }
 }
 
+fn normalize_rail_token(rail: &str) -> String {
+    rail.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase()
+}
+
+fn is_exact_direct_anon_rail(up: &str) -> bool {
+    matches!(
+        up,
+        "CASH_IN_PERSON"
+            | "CASH IN PERSON"
+            | "CASH IN PERSON (BALI / JAKARTA)"
+            | "CASH IN PERSON (TH)"
+            | "CASH IN PERSON (TOKYO / OSAKA)"
+            | "CARDLESS"
+            | "CARDLESS ATM"
+            | "CARDLESS_ATM"
+            | "BITCOIN CASH ON-CHAIN"
+            | "BITCOIN LIGHTNING"
+            | "BITCOIN ON-CHAIN"
+            | "ETHEREUM / L2"
+            | "LITECOIN ON-CHAIN"
+            | "USDC (ON-CHAIN / L2)"
+            | "USDT-ARBITRUM"
+            | "USDT-ERC20"
+            | "USDT-LIQUID"
+            | "USDT-POLYGON"
+            | "USDT-TRC20"
+            | "USDT"
+            | "USDC"
+            | "BTC"
+            | "LTC"
+            | "ETH"
+            | "BCH"
+            | "LIGHTNING"
+    )
+}
+
+fn is_exact_mail_anon_rail(up: &str) -> bool {
+    matches!(
+        up,
+        "CASH_BY_MAIL"
+            | "CASH BY MAIL"
+            | "CASH BY MAIL (TRACKED)"
+            | "CASH IN PERSON / BY MAIL (EU)"
+            | "GOLD BULLION (TRACKED MAIL)"
+            | "SILVER BULLION (TRACKED MAIL)"
+    )
+}
+
 pub fn requires_named_payment_bucket(rail: &str) -> bool {
-    let up = rail.trim().to_ascii_uppercase();
-    if up.is_empty() {
-        return false;
+    let up = normalize_rail_token(rail);
+    if up.is_empty() || up.starts_with("CUSTOM:") {
+        return true;
     }
-    for anon in ["CASH_IN_PERSON", "CASH IN PERSON", "CARDLESS", "ATM", "USDT", "USDC", "BTC", "LTC", "ETH", "BCH"] {
-        if up.contains(anon) {
-            return false;
-        }
-    }
-    for named in ["WISE", "SEPA", "REVOLUT", "ACH", "BANK", "FPS", "FASTER PAYMENTS", "INTERAC", "PAYID", "OSKO", "FURIKOMI", "IMPS", "SPEI", "ZELLE", "EFT", "PAYSHAP"] {
-        if up.contains(named) {
-            return true;
-        }
-    }
-    false
+    !(is_exact_direct_anon_rail(&up) || is_exact_mail_anon_rail(&up))
 }
 
 pub fn rail_timing_summary(rail: &str) -> (&'static str, u64, u64) {
-    let up = rail.trim().to_ascii_uppercase();
-    if up.contains("SEPA_INSTANT") || up.contains("SEPA INSTANT") {
-        ("SEPA Instant (1h arrival + 4d hold)", 3600, 4 * 86400)
-    } else if requires_named_payment_bucket(rail) {
-        ("Reversible bank/fintech (5d arrival + 4d hold)", 5 * 86400, 4 * 86400)
-    } else if up.contains("MAIL") {
-        ("Tracked mail (10d arrival, 0d hold)", 10 * 86400, 0)
-    } else {
-        ("Direct settlement (90m arrival, 0d hold)", 5400, 0)
+    let up = normalize_rail_token(rail);
+    if !up.starts_with("CUSTOM:") {
+        if is_exact_mail_anon_rail(&up) {
+            return ("Tracked mail (10d arrival, 0d hold)", 10 * 86400, 0);
+        }
+        if is_exact_direct_anon_rail(&up) {
+            return ("Direct settlement (90m arrival, 0d hold)", 5400, 0);
+        }
+        if up == "SEPA_INSTANT" || up == "SEPA INSTANT" {
+            return ("SEPA Instant (1h arrival + 4d hold)", 3600, 4 * 86400);
+        }
     }
+    ("Reversible bank/fintech (5d arrival + 4d hold)", 5 * 86400, 4 * 86400)
 }
 
 pub fn normalize_holder_name(raw: &str) -> Result<String, String> {
@@ -291,6 +332,8 @@ pub fn build_nip69_order_event(
         vec!["bond".into(), deposit_bps.to_string()],
         vec!["tier0".into(), if allow_tier0 { "1" } else { "0" }.into()],
         vec!["arbiter".into(), DEFAULT_SENTINEL_PUBKEY.into()],
+        vec!["ver".into(), "0.3.0-beta.3".into()],
+        vec!["pv".into(), "2".into()],
         vec!["fee".into(), "1.00% taker / 0% maker".into()],
     ];
     let content = json!({
@@ -299,7 +342,7 @@ pub fn build_nip69_order_event(
         "marginBps": margin_bps, "pricingMode": "FLOATING_SPOT", "depositBps": deposit_bps,
         "allowFirstBuyZeroDeposit": allow_tier0, "operatingHours": "Always available",
         "arbiterPubHex": DEFAULT_SENTINEL_PUBKEY,
-        "status": "pending", "fee": "1.00% taker / 0% maker"
+        "status": "pending", "clientVersion": "0.3.0-beta.3", "protocolVersion": 2, "fee": "1.00% taker / 0% maker"
     }).to_string();
     sign_event(sk_hex, KIND_P2P_ORDER, tags, content, None)
 }

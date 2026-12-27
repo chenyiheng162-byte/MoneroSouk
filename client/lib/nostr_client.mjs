@@ -19,6 +19,8 @@ export const BOOTSTRAP_OWNER_PUBKEY = "89ccea93718c9cfd21fc56f3037f6892b30467030
 export const DEFAULT_SENTINEL_NPUB = "npub1xn0t039kdrfgvny7ytnfjwwtf62dq0cff8vr6fjp0a9c0wukhlpqaqja3z";
 export const DEFAULT_SENTINEL_PUBKEY = "34deb7c4b668d2864c9e22e69939cb4e94d03f0949d83d26417f4b87bb96bfc2";
 export const ACTIVE_ARBITER_LIST_D = `${OFFER_NAMESPACE}:active-arbiters`;
+export const VERSION_POLICY_D = `${OFFER_NAMESPACE}:version-policy`;
+export const APP_CLIENT_VERSION = "0.3.0-beta.3";
 export const ARBITER_VOUCH_BADGE = "arbiter-vouch";
 export const DEFAULT_RELAYS = [
   "wss://transport.monerosouk.com",
@@ -147,6 +149,8 @@ export function parseNip69OrderEvent(ev) {
     timezone: String(body.timezone || "UTC"),
     makerHumanName: pubkey ? formatAnonNym(pubkey).humanName : "Anon Trader 00",
     arbiterPubHex: DEFAULT_SENTINEL_PUBKEY,
+    clientVersion: String(body.clientVersion ?? tag("ver") ?? ""),
+    protocolVersion: Number(body.protocolVersion ?? (tag("pv") || 1)) || 1,
     status,
     fee: String(body.fee ?? (tag("fee") || "1.00% taker / 0% maker"))
   };
@@ -459,4 +463,133 @@ export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, 
     }
   }
   return out;
+}
+
+export function parseSemverParts(ver) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(ver || "").trim());
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    pre: m[4] ? m[4].split(".") : []
+  };
+}
+
+export function compareSemver(a, b) {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  if (!pa || !pb) return 0;
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+  if (!pa.pre.length && !pb.pre.length) return 0;
+  if (!pa.pre.length) return 1;
+  if (!pb.pre.length) return -1;
+  const len = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < len; i++) {
+    const x = pa.pre[i];
+    const y = pb.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const nx = /^\d+$/.test(x) ? Number(x) : null;
+    const ny = /^\d+$/.test(y) ? Number(y) : null;
+    if (nx != null && ny != null) {
+      if (nx !== ny) return nx < ny ? -1 : 1;
+    } else if (nx != null) {
+      return -1;
+    } else if (ny != null) {
+      return 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+export function buildVersionPolicyFilter() {
+  return {
+    kinds: [30078],
+    authors: [BOOTSTRAP_OWNER_PUBKEY],
+    "#d": [VERSION_POLICY_D],
+    limit: 5
+  };
+}
+
+export function buildVersionPolicyTemplate({
+  latestVersion = APP_CLIENT_VERSION,
+  minAllowedVersion = APP_CLIENT_VERSION,
+  haltNewTrades = false,
+  alertText = "",
+  downloadUrl = "https://github.com/expatri0tic/MoneroSouk/releases/latest"
+} = {}) {
+  if (!parseSemverParts(latestVersion) || !parseSemverParts(minAllowedVersion)) {
+    throw new Error("BAD_POLICY_SEMVER");
+  }
+  const cleanUrl = /^https?:\/\/[^\s<>"]+$/i.test(String(downloadUrl || "").trim())
+    ? String(downloadUrl).trim().slice(0, 240)
+    : "https://github.com/expatri0tic/MoneroSouk/releases/latest";
+  return {
+    kind: 30078,
+    tags: [
+      ["d", VERSION_POLICY_D],
+      ["t", OFFER_NAMESPACE],
+      ["type", "version-policy"]
+    ],
+    content: JSON.stringify({
+      latestVersion: String(latestVersion).trim().replace(/^v/, ""),
+      minAllowedVersion: String(minAllowedVersion).trim().replace(/^v/, ""),
+      haltNewTrades: Boolean(haltNewTrades),
+      alertText: String(alertText || "").replace(/[\u0000-\u001f<>]/g, " ").trim().slice(0, 280),
+      downloadUrl: cleanUrl
+    })
+  };
+}
+
+export async function evaluateVerifiedVersionPolicy({
+  events = [],
+  currentVersion = APP_CLIENT_VERSION,
+  ownerPubkey = BOOTSTRAP_OWNER_PUBKEY,
+  verifyEvent = null,
+  nowSec = Math.floor(Date.now() / 1000)
+} = {}) {
+  if (typeof verifyEvent !== "function") throw new Error("VERIFY_EVENT_REQUIRED");
+  const owner = String(ownerPubkey || "").toLowerCase();
+  const maxTs = Number(nowSec) + 600;
+  let newest = null;
+  for (const ev of events || []) {
+    if (!ev || ev.kind !== 30078 || String(ev.pubkey || "").toLowerCase() !== owner) continue;
+    const ts = Number(ev.created_at || 0);
+    if (!Number.isFinite(ts) || ts <= 0 || ts > maxTs) continue;
+    const dTag = Array.isArray(ev.tags) ? ev.tags.find((t) => Array.isArray(t) && t[0] === "d") : null;
+    if (!dTag || dTag[1] !== VERSION_POLICY_D) continue;
+    if (!(await verifyEvent(ev))) continue;
+    if (!newest || ts > Number(newest.created_at)) newest = ev;
+  }
+  if (!newest) {
+    return { active: false, mustUpdate: false, updateAvailable: false, haltNewTrades: false };
+  }
+  let body = {};
+  try { body = JSON.parse(newest.content || "{}"); } catch { return { active: false, mustUpdate: false, updateAvailable: false, haltNewTrades: false }; }
+  const latestVersion = parseSemverParts(body.latestVersion) ? String(body.latestVersion).replace(/^v/, "") : currentVersion;
+  const minAllowedVersion = parseSemverParts(body.minAllowedVersion) ? String(body.minAllowedVersion).replace(/^v/, "") : currentVersion;
+  const belowMin = compareSemver(currentVersion, minAllowedVersion) < 0;
+  const belowLatest = compareSemver(currentVersion, latestVersion) < 0;
+  const haltNewTrades = Boolean(body.haltNewTrades) || belowMin;
+  const downloadUrl = /^https?:\/\/[^\s<>"]+$/i.test(String(body.downloadUrl || ""))
+    ? String(body.downloadUrl)
+    : "https://github.com/expatri0tic/MoneroSouk/releases/latest";
+  return {
+    active: true,
+    createdAt: Number(newest.created_at),
+    currentVersion,
+    latestVersion,
+    minAllowedVersion,
+    belowMin,
+    updateAvailable: belowLatest,
+    mustUpdate: haltNewTrades,
+    haltNewTrades,
+    alertText: String(body.alertText || "").replace(/[\u0000-\u001f<>]/g, " ").trim().slice(0, 280),
+    downloadUrl
+  };
 }

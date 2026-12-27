@@ -675,8 +675,8 @@ export const ACHIEVEMENT_DEFINITIONS = Object.freeze([
     id: "matrix-initiate",
     name: "Matrix Initiate",
     easterEgg: false,
-    description: "Stepped into the #monerosouk:matrix.org community room.",
-    requirement: "Open #monerosouk:matrix.org from Profile"
+    description: "Stepped into the #general:monerosouk.com community room.",
+    requirement: "Open #general:monerosouk.com from Profile"
   }),
   Object.freeze({
     order: 5,
@@ -716,7 +716,7 @@ export const ACHIEVEMENT_DEFINITIONS = Object.freeze([
     name: "Steady Tortoise",
     easterEgg: true,
     description: "Deliberate & steady: 3+ dispute-free trades with over 60m median turn time.",
-    requirement: "Easter Egg: Unrushed deliberation across 3+ dispute-free trades"
+    requirement: "3+ dispute-free trades with unhurried deliberation"
   }),
   Object.freeze({
     order: 10,
@@ -724,7 +724,7 @@ export const ACHIEVEMENT_DEFINITIONS = Object.freeze([
     name: "Night Watch",
     easterEgg: true,
     description: "Settled 3+ verified trades during the 00:00-05:00 UTC night watch.",
-    requirement: "Easter Egg: Keep watch over the bazaar between 00:00 and 05:00 UTC"
+    requirement: "3+ verified trades settled between 00:00 and 05:00 UTC"
   }),
   Object.freeze({
     order: 11,
@@ -732,7 +732,7 @@ export const ACHIEVEMENT_DEFINITIONS = Object.freeze([
     name: "Sovereign Node",
     easterEgg: true,
     description: "Verified or settled a trade through a Tor .onion Monero node or .onion relay.",
-    requirement: "Easter Egg: Verify or settle over Tor .onion infrastructure"
+    requirement: "Verify or settle a trade over Tor .onion infrastructure"
   })
 ]);
 
@@ -1057,7 +1057,7 @@ export function evaluateTraderAchievements({
     "matrix-initiate": {
       ok: Number(matrixJoinedAt || 0) > 0,
       at: Number(matrixJoinedAt || 0) || nowSec,
-      progress: Number(matrixJoinedAt || 0) > 0 ? "Unlocked" : "Open #monerosouk:matrix.org"
+      progress: Number(matrixJoinedAt || 0) > 0 ? "Unlocked" : "Open #general:monerosouk.com"
     },
     "polyglot": {
       ok: curCount >= 3,
@@ -1099,7 +1099,7 @@ export function evaluateTraderAchievements({
     "steady-tortoise": {
       ok: totalTrades >= 3 && totalDisputes === 0 && medTurn != null && medTurn > 3600,
       at: nthTs(() => true, 3),
-      progress: "Secret Challenge"
+      progress: "Hidden"
     },
     "night-watch": {
       ok: totalNight >= 3,
@@ -1114,7 +1114,7 @@ export function evaluateTraderAchievements({
     "sovereign-node": {
       ok: hasOnion,
       at: onionAt || nowSec,
-      progress: hasOnion ? "Unlocked" : "Secret Challenge"
+      progress: hasOnion ? "Unlocked" : "Hidden"
     }
   };
 
@@ -1144,7 +1144,7 @@ export function evaluateTraderAchievements({
   const earned = all
     .filter((b) => b.unlocked)
     .sort((a, b) => (Number(a.unlockedAt || 0) - Number(b.unlockedAt || 0)) || (a.order - b.order));
-  const locked = all.filter((b) => !b.unlocked);
+  const locked = all.filter((b) => !b.unlocked && !b.easterEgg);
 
   return { earned, locked, all, nextUnlocks };
 }

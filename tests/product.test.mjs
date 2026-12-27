@@ -1500,7 +1500,7 @@ test("21: all 29 currencies, 26 locale files, RTL helper and warning-gate onion 
 
 test("22: service worker v2.0.20 lazy-loads non-English locales and fails closed on verification errors", () => {
   const sw = fs.readFileSync(path.join(ROOT, "client/sw.js"), "utf8");
-  assert.ok(sw.includes('const CACHE = "monerosouk-v0.3.0-beta.2";'));
+  assert.ok(sw.includes('const CACHE = "monerosouk-v0.3.0-beta.3";'));
   assert.ok(sw.includes("SW_UNLISTED_ASSET"));
   assert.equal(sw.includes("return fetch(e.request);"), false, "sw.js must never fail open");
   assert.ok(sw.includes("ASSET_HASHES"));
@@ -1822,12 +1822,12 @@ test("27: release pages and docs carry Mainnet Beta, onion-location and zero das
   assert.equal(index.includes("Test network only"), false);
   for (const doc of ["README.md", "VERIFYING.md", "site/verify.html"]) {
     const text = fs.readFileSync(path.join(ROOT, doc), "utf8");
-    assert.ok(/v0\.3\.0-beta\.2/.test(text), `${doc} release tag`);
+    assert.ok(/v0\.3\.0-beta\.3/.test(text), `${doc} release tag`);
     assert.ok(text.includes("13-rank"), `${doc} trade-limit ladder`);
     assert.ok(text.includes("4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC") || text.includes("4A723993EA025855E799A0C1CF39A7C1D2E1C8EC"), `${doc} fingerprint`);
   }
-  assert.ok(fs.readFileSync(path.join(ROOT, "README.md"), "utf8").includes("v0.3.0-beta.2"));
-  assert.ok(fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8").includes("v0.3.0-beta.2"));
+  assert.ok(fs.readFileSync(path.join(ROOT, "README.md"), "utf8").includes("v0.3.0-beta.3"));
+  assert.ok(fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8").includes("v0.3.0-beta.3"));
 });
 
 test("28: clearnet single-primary broadcast happy path and failover without get_outs retry", async () => {
@@ -3438,7 +3438,7 @@ test("44: beta.6 Chunk 5B native Rust monerosouk CLI interoperates live over Nos
 test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtainium, F-Droid, Zapstore, systemd) & v0.2.0-beta.6 verification docs", async () => {
   const os = await import("node:os");
   const { packageRelease, RELEASE_VERSION, SIGNING_FINGERPRINT } = await import("../scripts/package_release.mjs");
-  assert.equal(RELEASE_VERSION, "0.3.0-beta.2");
+  assert.equal(RELEASE_VERSION, "0.3.0-beta.3");
   assert.equal(SIGNING_FINGERPRINT, "4A723993EA025855E799A0C1CF39A7C1D2E1C8EC");
 
   const zap = fs.readFileSync(path.join(ROOT, "zapstore.yaml"), "utf8");
@@ -3465,7 +3465,7 @@ test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtai
 
   for (const rel of ["VERIFYING.md", "site/verify.html", "README.md"]) {
     const doc = fs.readFileSync(path.join(ROOT, rel), "utf8");
-    assert.ok(doc.includes("v0.3.0-beta.2"), `${rel} v0.3.0-beta.2`);
+    assert.ok(doc.includes("v0.3.0-beta.3"), `${rel} v0.3.0-beta.3`);
     assert.equal(doc.includes("/app/#arbiter"), false, `${rel} no stale /app/#arbiter`);
   }
 
@@ -3519,7 +3519,7 @@ test("46: beta.7 Audit Round-2 closes (#1 CRIT arbiter swap/self-deal, #3 kind-3
     receiveAddress: MAINNET_RECIPIENT, arbiterPubHex: honestArbPub,
     arbiterFeeAddress: PROTOCOL_FEE_ADDRESS, principalPiconero: "100000000000", winMins: 90
   };
-  const proposal = await buildContractProposal({ activeTrade: buyerTrade, nostrPubHex: buyerPub, signer });
+  const proposal = await buildContractProposal({ activeTrade: buyerTrade, nostrPubHex: buyerPub, signer, signDigest: signOf(buyerSk) });
   await assert.rejects(
     () => completeAndRunLiveDkg({
       activeTrade: { ...sellerTrade },
@@ -3632,8 +3632,8 @@ test("46: beta.7 Audit Round-2 closes (#1 CRIT arbiter swap/self-deal, #3 kind-3
 test("47: beta.7 Android APK Gradle project, Fastlane metadata, Zapstore v2 & F-Droid source-build recipe", () => {
   const gradle = fs.readFileSync(path.join(ROOT, "android/app/build.gradle"), "utf8");
   assert.ok(gradle.includes('applicationId "com.monerosouk.app"'));
-  assert.ok(gradle.includes('versionCode 30002'));
-  assert.ok(gradle.includes('versionName "0.3.0-beta.2"'));
+  assert.ok(gradle.includes('versionCode 30003'));
+  assert.ok(gradle.includes('versionName "0.3.0-beta.3"'));
   assert.ok(gradle.includes("includeInApk = false"), "F-Droid dependency metadata block stripped");
   assert.equal(gradle.includes("play-services"), false, "zero Google Play Services");
   assert.equal(gradle.includes("firebase"), false, "zero Firebase trackers");
@@ -3654,7 +3654,7 @@ test("47: beta.7 Android APK Gradle project, Fastlane metadata, Zapstore v2 & F-
 
   const icon = fs.readFileSync(path.join(ROOT, "fastlane/metadata/android/en-US/images/icon.png"));
   assert.equal(icon.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "valid PNG header");
-  assert.ok(fs.existsSync(path.join(ROOT, "fastlane/metadata/android/en-US/changelogs/30002.txt")));
+  assert.ok(fs.existsSync(path.join(ROOT, "fastlane/metadata/android/en-US/changelogs/30003.txt")));
 
   const zap = fs.readFileSync(path.join(ROOT, "zapstore.yaml"), "utf8");
   assert.ok(zap.includes("repository: https://github.com/expatri0tic/MoneroSouk"));
@@ -3662,7 +3662,7 @@ test("47: beta.7 Android APK Gradle project, Fastlane metadata, Zapstore v2 & F-
   assert.equal(zap.includes("\nartifacts:"), false, "zsp v2 rejects legacy artifacts key");
 
   const fdroid = fs.readFileSync(path.join(ROOT, "packaging/fdroid/com.monerosouk.app.yml"), "utf8");
-  assert.ok(fdroid.includes("versionCode: 30002"));
+  assert.ok(fdroid.includes("versionCode: 30003"));
   assert.ok(fdroid.includes("wasm32-unknown-unknown"), "F-Droid recipe rebuilds WASM from source");
   assert.equal(fdroid.includes("sh.rustup.rs"), false, "F-Droid recipe uses apt rustup, not curl|sh");
   assert.equal(gradle.includes("appcompat"), false, "AppCompat bloat removed");
@@ -4599,7 +4599,7 @@ test("54: Issue #27 fixes (end-to-end ArbiterRuling producer->delivery->release,
   }
 });
 
-test("55: v0.3.0-beta.2 43-sublevel procedural rank art, 11 stacking badges, Profile roadmap & two-party min(offerMax, makerCap, takerCap)", async () => {
+test("55: v0.3.0-beta.3 43-sublevel procedural rank art, 11 stacking badges, Profile roadmap & two-party min(offerMax, makerCap, takerCap)", async () => {
   const {
     TRADE_RANKS,
     rankProgressForTrader,
@@ -4759,14 +4759,14 @@ test("55: v0.3.0-beta.2 43-sublevel procedural rank art, 11 stacking badges, Pro
   for (const id of ["prof-rank-card", "prof-earned-badges", "prof-locked-badges", "prof-rank-ladder", "btn-prof-matrix", "btn-prof-copy-ref"]) {
     assert.ok(appHtml.includes(`id="${id}"`), `Profile element ${id}`);
   }
-  for (const docRel of ["site/index.html", "site/plain/index.html", "docs/CLI.md"]) {
+  for (const docRel of ["site/plain/index.html", "docs/CLI.md"]) {
     const dTxt = fs.readFileSync(path.join(ROOT, docRel), "utf8");
     assert.ok(dTxt.includes("Red Diamond") && dTxt.includes("Sultan"), `${docRel} carries full 13-rank ladder`);
     assert.equal(dTxt.includes("\u2013") || dTxt.includes("\u2014"), false, `${docRel} zero en/em dashes`);
   }
 });
 
-test("56: v0.3.0-beta.2 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poisoning/replay resistance & receipt badge/referral metadata", async () => {
+test("56: v0.3.0-beta.3 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poisoning/replay resistance & receipt badge/referral metadata", async () => {
   const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
   const { MAINNET_FEE_ADDRESS, signDualDepositContract } = await import("../client/lib/protocol.mjs");
   const { signNostrEvent, verifyNostrEvent } = await import("../client/lib/nostr_transport.mjs");
@@ -5051,7 +5051,7 @@ test("56: v0.3.0-beta.2 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poiso
   assert.ok(refAch.earned.some((b) => b.id === "sapphire-referral"), "Sapphire Envoy unlocked from verified referral receipt");
 });
 
-test("57: v0.3.0-beta.2 automatic Nostr kind:1059 Maker/Taker matching, MultiRoomTradeWatcher, 3-way arbiter chat & Android TradeGuardService", async () => {
+test("57: v0.3.0-beta.3 automatic Nostr kind:1059 Maker/Taker matching, MultiRoomTradeWatcher, 3-way arbiter chat & Android TradeGuardService", async () => {
   const os = await import("node:os");
   const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
   const { MAINNET_FEE_ADDRESS } = await import("../client/lib/protocol.mjs");
@@ -5396,7 +5396,7 @@ test("57: v0.3.0-beta.2 automatic Nostr kind:1059 Maker/Taker matching, MultiRoo
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 
-  // 6. Verify Android Layer 1 TradeGuardService, manifest permissions, monochrome icon & <500 B 30002.txt
+  // 6. Verify Android Layer 1 TradeGuardService, manifest permissions, monochrome icon & <500 B 30003.txt
   const manifest = fs.readFileSync(path.join(ROOT, "android/app/src/main/AndroidManifest.xml"), "utf8");
   for (const needle of [
     "android.permission.FOREGROUND_SERVICE",
@@ -5418,11 +5418,11 @@ test("57: v0.3.0-beta.2 automatic Nostr kind:1059 Maker/Taker matching, MultiRoo
     assert.ok(mainJava.includes(fn), `MainActivity AndroidBridge method ${fn}`);
   }
   assert.ok(fs.existsSync(path.join(ROOT, "android/app/src/main/res/drawable/ic_stat_lantern.xml")));
-  const cl30002 = fs.readFileSync(path.join(ROOT, "fastlane/metadata/android/en-US/changelogs/30002.txt"));
-  assert.ok(cl30002.length > 50 && cl30002.length <= 500, `30002.txt size ${cl30002.length} B <= 500 B`);
+  const cl30003 = fs.readFileSync(path.join(ROOT, "fastlane/metadata/android/en-US/changelogs/30003.txt"));
+  assert.ok(cl30003.length > 50 && cl30003.length <= 500, `30003.txt size ${cl30003.length} B <= 500 B`);
 });
 
-test("58: v0.3.0-beta.2 all 26 locales fully translated (<6400 B gz, zero en/em dashes) & monotonic Obsidian #4 -> Silver #5 rank phases", async () => {
+test("58: v0.3.0-beta.3 all 26 locales fully translated (<6400 B gz, zero en/em dashes) & monotonic Obsidian #4 -> Silver #5 rank phases", async () => {
   const zlib = await import("node:zlib");
   const { TRADE_RANKS } = await import("../client/lib/protocol.mjs");
 
@@ -5457,4 +5457,310 @@ test("58: v0.3.0-beta.2 all 26 locales fully translated (<6400 B gz, zero en/em 
     const untranslated = Object.keys(en).filter((k) => !keepSame.has(k) && dict[k] === en[k]);
     assert.deepEqual(untranslated, [], `${fn} has untranslated keys: ${untranslated.join(", ")}`);
   }
+});
+
+test("59: v0.3.0-beta.3 owner-signed version gate, hidden locked Easter eggs, #general:monerosouk.com, SW own-cache & Step 1/2 cancel/timers", async () => {
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+  const { signNostrEvent, verifyNostrEvent, buildNip69OrderTemplate } = await import("../client/lib/nostr_transport.mjs");
+  const {
+    compareSemver,
+    buildVersionPolicyTemplate,
+    evaluateVerifiedVersionPolicy,
+    parseNip69OrderEvent
+  } = await import("../client/lib/nostr_client.mjs");
+  const { evaluateTraderAchievements } = await import("../client/lib/badges.mjs");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const verifyEv = (ev) => verifyNostrEvent(ev, signer);
+
+  // 1. Semver comparison & owner-signed version policy gate (rejects spoofed non-owner events)
+  assert.equal(compareSemver("0.3.0-beta.2", "0.3.0-beta.3"), -1);
+  assert.equal(compareSemver("0.3.0-beta.3", "0.3.0-beta.3"), 0);
+  assert.equal(compareSemver("0.3.0", "0.3.0-beta.3"), 1);
+
+  const fakeOwnerSk = "77".repeat(32);
+  const fakeOwnerPub = (await signer("SECP_XONLY_PUB", { skHex: fakeOwnerSk })).pubHex;
+  const attackerSk = "78".repeat(32);
+  const policyTpl = buildVersionPolicyTemplate({
+    latestVersion: "0.3.0-beta.4",
+    minAllowedVersion: "0.3.0-beta.4",
+    alertText: "Critical update: install v0.3.0-beta.4 before trading."
+  });
+  const spoofedEv = await signNostrEvent({ event: policyTpl, skHex: attackerSk, signer });
+  const spoofRes = await evaluateVerifiedVersionPolicy({
+    events: [spoofedEv],
+    currentVersion: "0.3.0-beta.3",
+    ownerPubkey: fakeOwnerPub,
+    verifyEvent: verifyEv
+  });
+  assert.equal(spoofRes.active, false, "non-owner version policy rejected");
+
+  const validPolicyEv = await signNostrEvent({ event: policyTpl, skHex: fakeOwnerSk, signer });
+  const gateRes = await evaluateVerifiedVersionPolicy({
+    events: [spoofedEv, validPolicyEv],
+    currentVersion: "0.3.0-beta.3",
+    ownerPubkey: fakeOwnerPub,
+    verifyEvent: verifyEv
+  });
+  assert.equal(gateRes.active, true);
+  assert.equal(gateRes.mustUpdate, true);
+  assert.equal(gateRes.haltNewTrades, true);
+
+  const upToDateRes = await evaluateVerifiedVersionPolicy({
+    events: [validPolicyEv],
+    currentVersion: "0.3.0-beta.4",
+    ownerPubkey: fakeOwnerPub,
+    verifyEvent: verifyEv
+  });
+  assert.equal(upToDateRes.mustUpdate, false);
+
+  // 2. NIP-69 offers carry protocolVersion: 2 while legacy beta.1 offers parse as protocolVersion: 1
+  const v2Tpl = buildNip69OrderTemplate({
+    offerId: "ORD-THB-V2",
+    side: "MAKER_SELLS_XMR",
+    currency: "THB",
+    rails: ["PromptPay"],
+    amountMin: 100.25,
+    amountMax: 450.75,
+    arbiterPubHex: fakeOwnerPub
+  });
+  const v2Ev = await signNostrEvent({ event: v2Tpl, skHex: fakeOwnerSk, signer });
+  assert.equal(parseNip69OrderEvent(v2Ev).protocolVersion, 2);
+
+  // 3. Easter-egg badges stay completely hidden from Locked Achievements until earned & zero meta-labels
+  const freshEval = evaluateTraderAchievements({ selfPubkey: fakeOwnerPub, trades: [] });
+  assert.equal(freshEval.locked.length, 8, "only the 8 core achievements appear in Locked Achievements");
+  assert.equal(freshEval.locked.some((b) => b.easterEgg), false, "zero Easter eggs leaked while locked");
+  for (const b of freshEval.all) {
+    assert.equal(b.requirement.includes("Easter Egg"), false, "no Easter Egg meta-label in user copy");
+    assert.equal(b.progressText.includes("Secret Challenge"), false, "no Secret Challenge meta-label");
+  }
+
+  // 4. Matrix link updated everywhere, site/index.html clean of min(offerMax...), SW ownCache + Step 1/2 controls present
+  for (const rel of ["client/index.html", "site/index.html", "site/verify.html", "site/arbitrate.html"]) {
+    const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.equal(txt.includes("monerosouk:matrix.org"), false, `${rel} removed old matrix.org link`);
+    assert.ok(txt.includes("https://matrix.to/#/#general:monerosouk.com"), `${rel} carries #general:monerosouk.com`);
+  }
+  const siteIdx = fs.readFileSync(path.join(ROOT, "site/index.html"), "utf8");
+  assert.equal(siteIdx.includes("makerCap"), false, "no developer formula on site/index.html");
+  assert.equal(siteIdx.includes('id="rank-ladder-heading"'), false, "removed extra ladder card from site/index.html");
+
+  const appHtml = fs.readFileSync(path.join(ROOT, "client/index.html"), "utf8");
+  for (const id of ["version-gate-banner", "room-step1-guide", "btn-cancel-match", "room-deposit-timer", "btn-abandon-unfunded"]) {
+    assert.ok(appHtml.includes(`id="${id}"`), `client/index.html has ${id}`);
+  }
+  const swJs = fs.readFileSync(path.join(ROOT, "client/sw.js"), "utf8");
+  assert.ok(swJs.includes("caches.open(CACHE)") && swJs.includes("ignoreSearch: true"), "sw.js scopes lookup to own CACHE");
+});
+
+test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed proposal & commitment proof, portal list guard, sentinel LRU, cross-node as_json, dual dispute proof, CANCEL_REFUND lock, Gradle SHA-256 & Android intent token)", async () => {
+  const os = await import("node:os");
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+  const { getRailTimingPolicy, MAINNET_FEE_ADDRESS, PROTOCOL_FEE_ADDRESS, anyTradeContractDigestHex } = await import("../client/lib/protocol.mjs");
+  const {
+    requiresNamedPaymentBucket,
+    createPaymentBucket,
+    buildProtocolPaymentPayload,
+    verifyProtocolPaymentPayload
+  } = await import("../client/lib/receipt.mjs");
+  const {
+    buildContractProposal,
+    verifyContractProposal,
+    completeAndRunLiveDkg,
+    runRelease,
+    wrapGiftPacket
+  } = await import("../client/lib/arbiter_desk.mjs");
+  const { approveArbiterApplication, revokeArbiter } = await import("../client/lib/arbiter_portal.mjs");
+  const { BOOTSTRAP_OWNER_PUBKEY: ownerPub } = await import("../client/lib/nostr_client.mjs");
+  const { scanLiveDeposit } = await import("../client/lib/chain_sync.mjs");
+  const { evaluateFeeAnchoredReputation, buildSignedTradeReceiptTemplate } = await import("../client/lib/maker_desk.mjs");
+  const { signNostrEvent, verifyNostrEvent, NostrRelayClient } = await import("../client/lib/nostr_transport.mjs");
+  const { TradeRoomCeremony } = await import("../client/lib/trade_room.mjs");
+  const { startArbiterSentinel } = await import("../scripts/arbiter_sentinel.mjs");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const verifyEv = (ev) => verifyNostrEvent(ev, signer);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const signOf = (sk) => async (msgHex) => (await signer("BIP340_SIGN", { skHex: sk, msgHex, auxHex: "44".repeat(32) })).sigHex;
+
+  // 1) Exact anon allow-list; unknown, custom, and mixed-keyword rails fail closed to reversible 4-day hold
+  assert.equal(requiresNamedPaymentBucket("Cash in Person"), false);
+  assert.equal(getRailTimingPolicy("Cash in Person").isReversible, false);
+  assert.equal(getRailTimingPolicy("Cash by Mail (Tracked)").clawbackHoldSec, 0);
+  for (const tricky of ["SEPA Instant ATM", "Wise USDT", "CUSTOM: INSTANT PUSH", "CUSTOM: Cash in Person", "Unknown Fintech", ""]) {
+    assert.equal(requiresNamedPaymentBucket(tricky), true, `${tricky} must require named bucket`);
+    const pol = getRailTimingPolicy(tricky);
+    assert.equal(pol.isReversible, true, `${tricky} must be reversible`);
+    assert.equal(pol.requiresNameMatch, true, `${tricky} must require name match`);
+    assert.equal(pol.clawbackHoldSec, 4 * 86400, `${tricky} must enforce 4-day hold`);
+  }
+
+  // 2) Signed proposal covers railName/fiatAmount/commitWindow/bucket & verifies holder commitment hash
+  const buyerSk = "81".repeat(32), sellerSk = "82".repeat(32), arbSk = "83".repeat(32);
+  const [buyerPub, sellerPub, arbPub] = await Promise.all([pubOf(buyerSk), pubOf(sellerSk), pubOf(arbSk)]);
+  const validAddr = (await signer("ENCODE_ADDRESS", {
+    net: 0,
+    spendPubHex: (await signer("DKG_ID_PUB", { idPrivHex: "84".repeat(32) })).pubHex,
+    viewScalarHex: "85".repeat(32)
+  })).address;
+
+  const now60 = Math.floor(Date.now() / 1000);
+  const bkt = await createPaymentBucket({
+    railId: "SEPA", currency: "EUR", holderName: "Alice Example",
+    accountDetails: "DE89 3704 0044 0532 0130 00", acknowledgeNameMatchWarning: true,
+    saltHex: "aa".repeat(16), nowSec: now60 - 86400
+  });
+  const bktPayload = buildProtocolPaymentPayload({ bucket: bkt, nowSec: now60 });
+  const checkedBkt = await verifyProtocolPaymentPayload(bktPayload, now60);
+  assert.equal(checkedBkt.commitmentVerified, true);
+  await assert.rejects(
+    () => verifyProtocolPaymentPayload({ ...bktPayload, committedHolderName: "Mallory Spoof" }, now60),
+    /BUCKET_COMMITMENT_HASH_MISMATCH/
+  );
+
+  const bTrade = {
+    tradeId: "TRD-R4-60", offerId: "ORD-60", offerEventId: "EV-60", roleIndex: 1,
+    receiveAddress: validAddr, arbiterPubHex: arbPub, arbiterFeeAddress: PROTOCOL_FEE_ADDRESS,
+    principalPiconero: "200000000000", depositBps: 2000, isTier0: false, code: "EUR",
+    rail: "SEPA", jitter: { exactAmountToSend: 51.37 }, takerCommitWindowMins: 45,
+    protocolBucketPayload: bktPayload
+  };
+  const signedProp = await buildContractProposal({
+    activeTrade: bTrade, nostrPubHex: buyerPub, signer, signDigest: signOf(buyerSk)
+  });
+  for (const mutated of [
+    { ...signedProp, railName: "Cash in Person" },
+    { ...signedProp, fiatAmount: 10.00 },
+    { ...signedProp, takerCommitWindowMins: 5 },
+    { ...signedProp, initiatorBucketPayload: { ...bktPayload, committedHolderName: "Mallory" } }
+  ]) {
+    await assert.rejects(() => verifyContractProposal({ packet: mutated, signer }), /BAD_PROPOSAL_SIGNATURE/);
+  }
+  const sTrade = { ...bTrade, roleIndex: 2, localRoomSeedHex: "88".repeat(32), localRoomPubHex: undefined };
+  await assert.rejects(
+    () => completeAndRunLiveDkg({ activeTrade: { ...sTrade }, packet: { ...signedProp, proposalSigHex: "" }, nostrPubHex: sellerPub, signDigest: signOf(sellerSk), signer }),
+    /MISSING_PROPOSAL_SIGNATURE/
+  );
+
+  // 3) approveArbiterApplication merges live kind:30008 relay snapshot instead of wiping existing arbiters
+  const existingArb = "91".repeat(32);
+  const newArb = "92".repeat(32);
+  const fakeOwnerSigner = {
+    pubkey: ownerPub,
+    signEvent: async (tpl) => ({ ...tpl, id: "ab".repeat(32), pubkey: ownerPub, sig: "cd".repeat(64) })
+  };
+  const appRes = await approveArbiterApplication({
+    applicantPubHex: newArb, ownerSigner: fakeOwnerSigner,
+    relayClient: {
+      queryOnce: async () => [{ kind: 30008, pubkey: ownerPub, created_at: now60 - 30, tags: [["d", "monerosouk-v1:active-arbiters"], ["p", existingArb]], content: "" }],
+      publish: async () => ({ relaysSent: 1, relaysTotal: 1 })
+    },
+    activePubkeys: []
+  });
+  assert.deepEqual(appRes.activePubkeys.sort(), [existingArb, newArb].sort());
+  await assert.rejects(
+    () => revokeArbiter({
+      applicantPubHex: newArb, ownerSigner: fakeOwnerSigner,
+      relayClient: { queryOnce: async () => [], publish: async () => ({ relaysSent: 1, relaysTotal: 1 }) },
+      activePubkeys: []
+    }),
+    /ARBITER_LIST_SNAPSHOT_EMPTY/
+  );
+
+  // 4) scanLiveDeposit rejects empty as_hex and cross-node as_json tampering
+  const makeNodeFetch = (recs) => async (url) => {
+    const idx = url.includes("one") ? 0 : 1;
+    if (url.endsWith("/get_info")) return { ok: true, json: async () => ({ height: 3100000 }) };
+    return { ok: true, json: async () => ({ txs: [recs[idx]] }) };
+  };
+  const fakeSpendPub = (await signer("DKG_ID_PUB", { idPrivHex: "86".repeat(32) })).pubHex;
+  await assert.rejects(
+    () => scanLiveDeposit({
+      txid: "aa".repeat(32), viewScalarHex: "11".repeat(32), spendPubHex: fakeSpendPub,
+      lookupNodes: ["https://one.example", "https://two.example"],
+      fetchImpl: makeNodeFetch([
+        { tx_hash: "aa".repeat(32), block_height: 3099900, in_pool: false, as_hex: "", as_json: '{"vout":[]}' },
+        { tx_hash: "aa".repeat(32), block_height: 3099900, in_pool: false, as_hex: "deadbeef", as_json: '{"vout":[]}' }
+      ])
+    }),
+    /DEPOSIT_RAW_TX_MISSING/
+  );
+  await assert.rejects(
+    () => scanLiveDeposit({
+      txid: "aa".repeat(32), viewScalarHex: "11".repeat(32), spendPubHex: fakeSpendPub,
+      lookupNodes: ["https://one.example", "https://two.example"],
+      fetchImpl: makeNodeFetch([
+        { tx_hash: "aa".repeat(32), block_height: 3099900, in_pool: false, as_hex: "deadbeef", as_json: '{"vout":[{"amount":1}]}' },
+        { tx_hash: "aa".repeat(32), block_height: 3099900, in_pool: false, as_hex: "deadbeef", as_json: '{"vout":[]}' }
+      ])
+    }),
+    /DEPOSIT_JSON_MISMATCH_ACROSS_NODES/
+  );
+
+  // 5) Unilateral receipt disputed=true ignored unless dual-attested or signed arbiter ruling attached
+  const cDigest = "55".repeat(32);
+  const txid = "66".repeat(32);
+  const sigs = { buyer: await signOf(buyerSk)(cDigest), seller: await signOf(sellerSk)(cDigest) };
+  const proofs = new Map([[txid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, blockTimestamp: now60 - 600 }]]);
+  const rBuyer = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: false }), created_at: now60 - 500 }, skHex: buyerSk, signer });
+  const rSellerSpite = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: true }), created_at: now60 - 480 }, skHex: sellerSk, signer });
+  const repOneSide = await evaluateFeeAnchoredReputation({ pubkey: buyerPub, receiptEvents: [rBuyer, rSellerSpite], confirmedFeeProofs: proofs, verifyEvent: verifyEv, signer, nowSec: now60 });
+  assert.equal(repOneSide.disputes, 0);
+  const rBuyerAlsoDisputed = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: true }), created_at: now60 - 470 }, skHex: buyerSk, signer });
+  const repDual = await evaluateFeeAnchoredReputation({ pubkey: buyerPub, receiptEvents: [rSellerSpite, rBuyerAlsoDisputed], confirmedFeeProofs: proofs, verifyEvent: verifyEv, signer, nowSec: now60 });
+  assert.equal(repDual.disputes, 1);
+
+  // 6) CANCEL_REFUND enforces payment-window expiry and cancelLocked
+  const half = await completeAndRunLiveDkg({ activeTrade: { ...sTrade }, packet: signedProp, nostrPubHex: sellerPub, signDigest: signOf(sellerSk), signer });
+  const stubTransport = { subscribe() { return () => {}; }, publish: async () => ({ relaysSent: 1, relaysTotal: 1 }), close() {} };
+  const fakeCeremony = new TradeRoomCeremony({ tradeId: signedProp.tradeId, role: 2, signer, transport: stubTransport });
+  fakeCeremony.roomSeedHex = "88".repeat(32);
+  fakeCeremony.roomPubHex = await pubOf("88".repeat(32));
+  fakeCeremony.depositReady = true;
+  fakeCeremony.viewScalarHex = "11".repeat(32);
+  fakeCeremony.groupPubHex = fakeSpendPub;
+  fakeCeremony.depositAddress = validAddr;
+  const baseCancelTrade = {
+    tradeId: signedProp.tradeId, contract: half.contract,
+    contractSignatures: { buyer: await signOf(buyerSk)(half.digestHex), seller: half.packet.signatures.seller },
+    ceremony: fakeCeremony,
+    depositInputsHex: "00".repeat(32), state: "DEPOSIT_LOCKED_10_CONFS",
+    paymentDeadlineUnix: now60 + 3600, cancelLocked: false
+  };
+  await assert.rejects(() => runRelease({ activeTrade: baseCancelTrade, signer, transport: stubTransport, mode: "CANCEL_REFUND" }), /CANCEL_REFUND_WINDOW_ACTIVE/);
+  await assert.rejects(() => runRelease({ activeTrade: { ...baseCancelTrade, state: "FIAT_MARKED_SENT", cancelLocked: true }, signer, transport: stubTransport, mode: "CANCEL_REFUND" }), /CANCEL_LOCKED_AFTER_FIAT_SENT/);
+
+  // 7) Sentinel rejects self-signed buyer===seller invites
+  const relay = await startNostrRelayStub();
+  const sDir = fs.mkdtempSync(path.join(os.tmpdir(), "msouk-r4-sen-"));
+  const sentinel = await startArbiterSentinel({ signer, secretHex: arbSk, relays: [relay.url], stateDir: sDir, feeAddress: PROTOCOL_FEE_ADDRESS, maxStoredTrades: 2, dkgTimeoutMs: 250, sendAlert: async () => ({ delivered: true }) });
+  const selfClient = new NostrRelayClient({ relays: [relay.url], reconnectBaseMs: 25, reconnectMaxMs: 100 });
+  try {
+    const selfContract = { ...half.contract, tradeId: "TRD-SELF-60", buyerNostrPub: buyerPub, sellerNostrPub: buyerPub, buyerRoomPubHex: half.contract.buyerRoomPubHex, sellerRoomPubHex: half.contract.buyerRoomPubHex };
+    await assert.rejects(() => anyTradeContractDigestHex(selfContract), /CONTRACT_DUPLICATE_PARTICIPANT/);
+    const selfSig = "00".repeat(64);
+    const selfInvEv = await wrapGiftPacket({
+      payload: { type: "trade-invite", trade_id: "TRD-SELF-60", arbiterPubHex: arbPub, contract: selfContract, contractSignatures: { buyer: selfSig, seller: selfSig } },
+      toPubHex: arbPub,
+      signer
+    });
+    await selfClient.publish(selfInvEv);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(fs.existsSync(path.join(sDir, "trades", "TRD-SELF-60.json")), false);
+  } finally {
+    selfClient.close();
+    if (typeof sentinel.close === "function") await sentinel.close();
+    else if (typeof sentinel.stop === "function") await sentinel.stop();
+    await relay.close();
+    fs.rmSync(sDir, { recursive: true, force: true });
+  }
+
+  // 8) Static checks: Gradle SHA-256, Android intent token, pages.yml _headers & top-frame guard
+  assert.ok(fs.readFileSync(path.join(ROOT, "android/gradle/wrapper/gradle-wrapper.properties"), "utf8").includes("distributionSha256Sum=31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"));
+  assert.ok(fs.readFileSync(path.join(ROOT, "android/app/src/main/java/com/monerosouk/app/MainActivity.java"), "utf8").includes("TradeGuardService.INTERNAL_INTENT_TOKEN.equals(tok)"));
+  assert.equal(fs.readFileSync(path.join(ROOT, ".github/workflows/pages.yml"), "utf8").includes("rm -f _site/_headers"), false);
+  assert.ok(fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8").includes("FRAME_EMBEDDING_BLOCKED"));
 });

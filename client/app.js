@@ -29,8 +29,11 @@ import {
   sortRailsByOfferCount
 } from "./lib/protocol.mjs";
 import {
+  APP_CLIENT_VERSION,
   buildGlobalOrderBookFilter,
   buildTradeReceiptFilter,
+  buildVersionPolicyFilter,
+  evaluateVerifiedVersionPolicy,
   fetchOffersOnceLowData,
   mergeVerifiedOfferBook,
   deriveTwoKeyIdentitySplit,
@@ -50,7 +53,8 @@ import {
   requiresNamedPaymentBucket,
   createPaymentBucket,
   evaluateBankCommitmentAge,
-  buildProtocolPaymentPayload
+  buildProtocolPaymentPayload,
+  verifyProtocolPaymentPayload
 } from "./lib/receipt.mjs";
 import { getPriceOracle, rateForCurrency } from "./lib/price_oracle.mjs";
 import { assertDisjointNodeSets } from "./lib/rpc_guard.mjs";
@@ -72,7 +76,7 @@ let swReloading = false;
 let swUpdateReady = false;
 let swWaitingWorker = null;
 function swTradeBusy() {
-  return Boolean(activeTrade) || (typeof openTrades !== "undefined" && openTrades.size > 0) || (pendingWorker && pendingWorker.size > 0);
+  return Boolean(activeTrade && activeTrade._dkgRunning) || (pendingWorker && pendingWorker.size > 0);
 }
 try {
   if ("serviceWorker" in navigator) {
@@ -122,6 +126,8 @@ const peerRepCache = new Map();
 const confirmedFeeProofCache = new Map();
 let repRefreshInFlight = false;
 let activePeerModalPubHex = null;
+let versionGateHalted = false;
+let versionGateAlert = "";
 
 // Flow B Multi-Select Filter State
 let browseSide = "MAKER_SELLS_XMR"; // Viewer perspective: Buy Monero = maker sells XMR
@@ -256,6 +262,11 @@ const PINNED_ARBITER = Object.freeze({
   feeAddress: PROTOCOL_FEE_ADDRESS
 });
 
+if (typeof window !== "undefined" && window.self !== window.top) {
+  document.documentElement.textContent = "";
+  try { window.top.location = window.self.location.href; } catch (_) {}
+  throw new Error("FRAME_EMBEDDING_BLOCKED");
+}
 const $ = (id) => document.getElementById(id);
 const tr = (key, fallback = "") => strings[key] || fallback || key;
 
@@ -325,6 +336,11 @@ worker.onmessage = (e) => {
   if (fn) {
     pendingWorker.delete(e.data.id);
     fn(e.data);
+  }
+  if (swUpdateReady && swWaitingWorker && !swTradeBusy()) {
+    const w = swWaitingWorker;
+    swWaitingWorker = null;
+    try { w.postMessage("SKIP_WAITING"); } catch (_) {}
   }
 };
 function callWorker(op, payload = {}) {
@@ -965,6 +981,12 @@ function renderOfferBook() {
       nz.textContent = tr("req_no_zero_dep", "Deposit required");
       chips.appendChild(nz);
     }
+    if (Number(offer.protocolVersion || 1) < 2) {
+      const lc = document.createElement("span");
+      lc.className = "chip warn";
+      lc.appendChild(bdiNode("Legacy v0.3.0-beta.1"));
+      chips.appendChild(lc);
+    }
     if (rep.fastSettler) {
       const fc = document.createElement("span");
       fc.className = "chip fast";
@@ -1001,6 +1023,7 @@ async function refreshGlobalOrderBook() {
     renderFilterDrawers();
     renderOfferBook();
     void refreshPeerReputations();
+    void checkRemoteVersionPolicy();
   } catch (_) {
     relayConnected = false;
     updateConnectivityBadge("offline");
@@ -1255,7 +1278,8 @@ function startTakeWizard(offer) {
 }
 
 function syncTakeBucketDropdown() {
-  const needBucket = requiresNamedPaymentBucket(takeChosenRail);
+  const effTakeRail = selectedOffer?.isCustomRail ? `CUSTOM: ${takeChosenRail}` : takeChosenRail;
+  const needBucket = requiresNamedPaymentBucket(effTakeRail);
   $("take-bucket-wrap").classList.toggle("hidden", !needBucket);
   $("take-win1-err").classList.add("hidden");
   if (!needBucket) return;
@@ -1459,6 +1483,7 @@ $("btn-take-next-3").onclick = async () => {
 
 $("btn-start").onclick = async () => {
   try {
+    if (versionGateHalted) throw new Error(versionGateAlert || tr("ver_update_req", "Update required before starting new trades."));
     if (!selectedOffer) throw new Error("Select an offer first.");
     assertDisjointNodeSets(parseNodeList($("adv-node-a").value), parseNodeList($("adv-node-b").value));
     const cur = selectedOffer.currency;
@@ -1490,7 +1515,8 @@ $("btn-start").onclick = async () => {
     const tradeId = "TRD-" + bytesToHex(rnd).toUpperCase();
     const railObj = { id: takeChosenRail, name: takeChosenRail, tier: "INSTANT_PUSH", supportsMemo: true };
     const jitter = await computeCurrencyJitter({ tradeId, baseAmount: fiatAmt, currencyMeta: meta, railMeta: railObj });
-    const timingPolicy = getRailTimingPolicy(takeChosenRail);
+    const effTakeRail = selectedOffer.isCustomRail ? `CUSTOM: ${takeChosenRail}` : takeChosenRail;
+    const timingPolicy = getRailTimingPolicy(effTakeRail);
     const chosenBucket = loadPaymentBuckets().find((b) => b.id === $("sel-take-bucket").value) || null;
     const protocolBucketPayload = chosenBucket ? buildProtocolPaymentPayload({ bucket: chosenBucket }) : null;
 
@@ -1544,8 +1570,10 @@ $("btn-start").onclick = async () => {
       }
     };
 
-    if (!makerDeskMod) makerDeskMod = await import("./lib/maker_desk.mjs");
-    cachedOffers = makerDeskMod.collapseOfferGroupFromBook(cachedOffers, selectedOffer);
+    const nowCreated = Math.floor(Date.now() / 1000);
+    rec.createdAtUnix = nowCreated;
+    rec.requestExpiresAtUnix = nowCreated + Math.max(5, Number(rec.takerCommitWindowMins || 60)) * 60;
+    rec.peerLegacyOffer = Number(selectedOffer.protocolVersion || 1) < 2;
 
     activeTrade = rec;
     openTrades.set(tradeId, rec);
@@ -1855,6 +1883,7 @@ $("btn-make-next-5").onclick = async () => {
 
 $("btn-publish").onclick = async () => {
   try {
+    if (versionGateHalted) throw new Error(versionGateAlert || tr("ver_update_req", "Update required before starting new trades."));
     if (!nostrIdentityPubHex) throw new Error("Identity initializing. Try again in a moment.");
     if (!makerDeskMod) makerDeskMod = await import("./lib/maker_desk.mjs");
     const cur = activeMakeCurrency();
@@ -2058,7 +2087,7 @@ function renderMyTradesList() {
     st.appendChild(bdiNode(`${roleLabel} · ${t.jitter.exactAmountToSend} ${t.code}`));
     const sub = document.createElement("span");
     sub.className = "sub";
-    const stLabel = t.awaitingMakerAccept ? tr("room_incoming_req", "Incoming trade request") : t.state;
+    const stLabel = humanTradeStateLabel(t);
     sub.appendChild(bdiNode(`${t.counterpartyName || "Peer"} · ${t.rail.name} · ${stLabel}`));
     btn.append(st, sub);
     const unread = Number(t.unreadCount || 0) + (t.awaitingMakerAccept ? 1 : 0);
@@ -2078,14 +2107,63 @@ function renderMyTradesList() {
 }
 
 // TRADE ROOM (One Active Task Card Per Step + Two-Timer Holds + Endorsements)
+function humanTradeStateLabel(t) {
+  if (!t) return "";
+  if (t.awaitingMakerAccept) return tr("room_incoming_req", "Incoming trade request");
+  if (t.state === "DECLINED_BY_MAKER") return tr("room_decline_btn", "Declined");
+  if (!t.ceremony?.depositReady) return tr("room_step1", "1. Match");
+  if (t.state === "AWAITING_ONCHAIN_DEPOSIT") return tr("room_step2", "2. Lock XMR");
+  if (t.state === "DEPOSIT_LOCKED_10_CONFS" || t.state === "FIAT_MARKED_SENT" || t.state === "FIAT_RECEIVED_HOLD_ACTIVE" || t.state === "FIAT_RECEIVED_READY_TO_RELEASE") {
+    return tr("room_step3", "3. Payment");
+  }
+  if (t.state === "DISPUTED") return tr("udl_open_dispute", "Open Dispute");
+  return tr("room_step4", "4. Complete");
+}
+
 function formatCountdown(sec) {
   const s = Math.max(0, Math.floor(Number(sec || 0)));
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
+  const remS = s % 60;
   if (d > 0) return `${d}d ${h}h`;
   if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  return `${m}m ${String(remS).padStart(2, "0")}s`;
+}
+
+function updateLiveRoomTimers(rec = activeTrade) {
+  if (!rec) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const dkgDone = Boolean(rec.ceremony?.depositReady && rec.ceremony?.depositAddress);
+  const g1 = $("room-step1-guide");
+  if (g1 && !dkgDone) {
+    const exp = Number(rec.requestExpiresAtUnix || (Number(rec.createdAtUnix || nowSec) + Number(rec.takerCommitWindowMins || 60) * 60));
+    const rem = Math.max(0, exp - nowSec);
+    if (rec.state === "DECLINED_BY_MAKER") {
+      g1.textContent = "Counterparty passed on this request. Tap Cancel Trade Request below to remove it.";
+    } else if (rec._dkgRunning) {
+      g1.textContent = tr("room_deriving_escrow", "Accepted. Deriving 2-of-3 escrow address...");
+    } else if (rec.awaitingMakerAccept) {
+      g1.textContent = `${tr("room_incoming_req", "Incoming trade request")} (${formatCountdown(rem)} left). Tap Accept Trade to derive the 2-of-3 escrow address, or Pass.`;
+    } else if (rem === 0) {
+      g1.textContent = "Response window expired without acceptance. Tap Cancel Trade Request below to pick another offer.";
+    } else {
+      const legacyNote = rec.peerLegacyOffer ? " Note: this offer was posted from an older v0.3.0-beta.1 app and may not auto-respond until the maker updates." : "";
+      g1.textContent = `${tr("room_waiting_maker", "Encrypted trade request sent. Waiting for counterparty to accept...")} (${formatCountdown(rem)} remaining). Do not send funds yet.${legacyNote}`;
+    }
+  }
+  const g2 = $("room-deposit-timer");
+  if (g2 && dkgDone && rec.state === "AWAITING_ONCHAIN_DEPOSIT") {
+    const dExp = Number(rec.depositDeadlineUnix || (Number(rec.dkgCompletedAtUnix || rec.createdAtUnix || nowSec) + Number(rec.takerCommitWindowMins || 60) * 60));
+    const rem = Math.max(0, dExp - nowSec);
+    if (rem > 0) {
+      g2.textContent = `Deposit window: ${formatCountdown(rem)} remaining to lock Monero into the 2-of-3 escrow address and verify 10 confirmations.`;
+      $("btn-abandon-unfunded")?.classList.add("hidden");
+    } else {
+      g2.textContent = "Deposit window expired without verified funding. If you have NOT sent Monero, you can close this unfunded trade.";
+      $("btn-abandon-unfunded")?.classList.toggle("hidden", Boolean(rec.depositTxid));
+    }
+  }
 }
 
 function renderRoom(rec) {
@@ -2128,12 +2206,17 @@ function renderRoom(rec) {
     summaryRow("Counterparty", rec.counterpartyName || "Peer"),
     summaryRow(tr("lbl_rail", "Payment Method"), rec.rail.name),
     summaryRow(tr("lbl_amount", "Amount"), `${rec.jitter.exactAmountToSend} ${rec.code}`),
+    summaryRow(tr("lbl_sec_deposit", "Refundable Security Deposit"), rec.isTier0 ? "0% (First-buy zero deposit)" : `${Math.round(Number(rec.depositBps || 1500) / 100)}%`),
     summaryRow(tr("take_commit_lbl", "Commit Window"), `${rec.takerCommitWindowMins || 60} min`)
   );
+  $("btn-toggle-chat")?.classList.toggle("hidden", !dkgDone);
+  if (!dkgDone) $("room-chat-panel")?.classList.add("hidden");
   $("room-maker-decision")?.classList.toggle("hidden", !Boolean(rec.awaitingMakerAccept && rec.pendingProposal));
+  $("btn-cancel-match")?.classList.toggle("hidden", Boolean(dkgDone || (rec.awaitingMakerAccept && rec.pendingProposal)));
   if (rec.outboundPacket) {
     $("out-handshake").textContent = JSON.stringify(rec.outboundPacket, null, 2);
   }
+  updateLiveRoomTimers(rec);
   updateChatButtonBadge(rec);
 
   // Step 2: Lock Monero
@@ -2162,7 +2245,7 @@ function renderRoom(rec) {
     const isLocalBuyer = c.roleIndex === ROLE_INDEX.BUYER;
     const buyerBkt = isLocalBuyer ? myBkt : peerBkt;
     const sellerBkt = isLocalBuyer ? peerBkt : myBkt;
-    if (buyerBkt && buyerBkt.committedHolderName) {
+    if (buyerBkt && buyerBkt.committedHolderName && (isLocalBuyer || buyerBkt.commitmentVerified)) {
       bBox.append(summaryRow("Committed Buyer Name", `${buyerBkt.committedHolderName} (${buyerBkt.accountAgeDays || 0}d)`));
     }
     if (sellerBkt && sellerBkt.accountDetails) {
@@ -2287,6 +2370,10 @@ $("btn-accept-trade").onclick = async () => {
         if (!backgroundWatcher?.client) client.close();
       }
     }
+    if (activeTrade.ceremony?.depositReady && !activeTrade.dkgCompletedAtUnix) {
+      activeTrade.dkgCompletedAtUnix = Math.floor(Date.now() / 1000);
+      activeTrade.depositDeadlineUnix = activeTrade.dkgCompletedAtUnix + Math.max(15, Number(activeTrade.takerCommitWindowMins || 60)) * 60;
+    }
     await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
     updateNavBadges();
     renderRoom(activeTrade);
@@ -2316,6 +2403,51 @@ $("btn-decline-trade").onclick = async () => {
       try { await client.publish(giftEv); } finally { if (!backgroundWatcher?.client) client.close(); }
     } catch (_) {}
   }
+  openTrades.delete(tid);
+  await journal.clearTrade(tid);
+  activeTrade = null;
+  await syncBackgroundWatcher();
+  updateNavBadges();
+  renderMyTradesList();
+  showView("view-my-trades");
+};
+
+$("btn-cancel-match").onclick = async () => {
+  if (!activeTrade) return;
+  if (activeTrade.ceremony?.depositReady) return;
+  const tid = activeTrade.tradeId;
+  if (/^[0-9a-f]{64}$/i.test(activeTrade.counterpartyPubHex || "")) {
+    try {
+      if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+      const declinedAt = Math.floor(Date.now() / 1000);
+      const bodyStr = JSON.stringify({ format: arbiterDeskMod.DECLINE_FORMAT, tradeId: tid, declinedAt });
+      const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyStr));
+      const sigHex = await signWorkerDigest(bytesToHex(new Uint8Array(digestBytes)));
+      const giftEv = await arbiterDeskMod.wrapGiftPacket({
+        payload: { format: arbiterDeskMod.DECLINE_FORMAT, tradeId: tid, declinedAt, sigHex },
+        toPubHex: activeTrade.counterpartyPubHex,
+        signer: ceremonySigner
+      });
+      const client = backgroundWatcher?.client || new NostrRelayClient({ relays: relayList() });
+      try { await client.publish(giftEv); } finally { if (!backgroundWatcher?.client) client.close(); }
+    } catch (_) {}
+  }
+  openTrades.delete(tid);
+  await journal.clearTrade(tid);
+  activeTrade = null;
+  await syncBackgroundWatcher();
+  updateNavBadges();
+  renderOfferBook();
+  showView("view-see-offers");
+};
+
+$("btn-abandon-unfunded").onclick = async () => {
+  if (!activeTrade || activeTrade.depositTxid) return;
+  const ok = typeof globalThis.confirm === "function"
+    ? globalThis.confirm("Close this expired trade? Only confirm if you have NOT sent any Monero to the escrow address. If you already sent Monero, tap Cancel and use Cancel & Return Deposits instead.")
+    : true;
+  if (!ok) return;
+  const tid = activeTrade.tradeId;
   openTrades.delete(tid);
   await journal.clearTrade(tid);
   activeTrade = null;
@@ -2582,7 +2714,8 @@ async function executeEscrowSettlement(mode = null) {
             turnSec,
             referrerPub: lsGet("xmr_referred_by") || null,
             usedOnion,
-            disputed: Boolean(activeTrade.disputed)
+            disputed: Boolean(activeTrade.disputed),
+            arbiterRuling: activeTrade.disputed ? (activeTrade.arbiterRuling || null) : null
           });
           const pubRes = await publishNostrTemplates([baseTpl]);
           if (pubRes?.events?.length) cachedReceipts.unshift(...pubRes.events);
@@ -3380,13 +3513,56 @@ function populateStaticCurrencySelects() {
 }
 
 async function handleIncomingMakerProposal(packet) {
+  if (packet && packet.format === "monerosouk-trade-decline-v1" && packet.tradeId) {
+    const existing = openTrades.get(String(packet.tradeId));
+    if (existing && existing.awaitingMakerAccept && /^[0-9a-f]{128}$/i.test(String(packet.sigHex || ""))) {
+      const bodyStr = JSON.stringify({ format: "monerosouk-trade-decline-v1", tradeId: existing.tradeId, declinedAt: Number(packet.declinedAt || 0) });
+      const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyStr));
+      const ok = await ceremonySigner("BIP340_VERIFY", {
+        pubHex: String(existing.counterpartyPubHex || "").toLowerCase(),
+        msgHex: bytesToHex(new Uint8Array(digestBytes)),
+        sigHex: String(packet.sigHex).toLowerCase()
+      });
+      if (ok && ok.valid) {
+        openTrades.delete(existing.tradeId);
+        await journal.clearTrade(existing.tradeId);
+        if (activeTrade?.tradeId === existing.tradeId) {
+          activeTrade = null;
+          showView("view-my-trades");
+        }
+        updateNavBadges();
+        renderMyTradesList();
+      }
+    }
+    return;
+  }
   if (!packet || packet.format !== "monerosouk-contract-proposal-v1" || !nostrIdentityPubHex) return;
   const tid = String(packet.tradeId || "").trim();
   if (!tid || openTrades.has(tid) || seenProposalTradeIds.has(tid)) return;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pendingPropIds = [];
+  for (const [k, existing] of openTrades.entries()) {
+    if (existing.awaitingMakerAccept || existing.state === "AWAITING_MAKER_DECISION") {
+      const exp = Number(existing.requestExpiresAtUnix || (Number(existing.createdAtUnix || 0) + 3600));
+      if (nowSec > exp) {
+        openTrades.delete(k);
+        await journal.clearTrade(k);
+      } else {
+        pendingPropIds.push(existing);
+      }
+    }
+  }
+  if (pendingPropIds.length >= 12) {
+    pendingPropIds.sort((a, b) => Number(a.createdAtUnix || 0) - Number(b.createdAtUnix || 0));
+    const evict = pendingPropIds[0];
+    openTrades.delete(evict.tradeId);
+    await journal.clearTrade(evict.tradeId);
+  }
   if (openTrades.size >= 24) return;
 
   if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
-  const { core } = await arbiterDeskMod.verifyContractProposal({
+  const { core, verifiedBucket } = await arbiterDeskMod.verifyContractProposal({
     packet,
     signer: ceremonySigner,
     requireSignature: true
@@ -3395,24 +3571,53 @@ async function handleIncomingMakerProposal(packet) {
   if (core.arbiterNostrPub !== PINNED_ARBITER.pubHex.toLowerCase()) return;
 
   const nowMs = Date.now();
+  for (const [pk, entry] of proposalSenderCounts.entries()) {
+    if (nowMs - entry.ts >= 600000) proposalSenderCounts.delete(pk);
+  }
   const sRec = proposalSenderCounts.get(core.initiatorNostrPub);
-  if (sRec && nowMs - sRec.ts < 600000 && sRec.count >= 3) return;
+  if (sRec && sRec.count >= 3) return;
+  if (!sRec && proposalSenderCounts.size >= 128) {
+    const oldestPk = proposalSenderCounts.keys().next().value;
+    if (oldestPk !== undefined) proposalSenderCounts.delete(oldestPk);
+  }
   proposalSenderCounts.set(core.initiatorNostrPub, {
-    count: sRec && nowMs - sRec.ts < 600000 ? sRec.count + 1 : 1,
-    ts: sRec && nowMs - sRec.ts < 600000 ? sRec.ts : nowMs
+    count: sRec ? sRec.count + 1 : 1,
+    ts: sRec ? sRec.ts : nowMs
   });
 
   const myOffers = loadMyPostedOffers().filter((o) => !o.paused);
   const expectedSide = core.initiatorRole === 1 ? "MAKER_SELLS_XMR" : "MAKER_BUYS_XMR";
   const matchedOffer = myOffers.find((o) =>
-    (core.offerId && (o.id === core.offerId || core.offerId.startsWith(`${o.id}-R`)))
-    || (packet.offerGroupId && o.offerGroupId === packet.offerGroupId)
-    || (o.side === expectedSide && o.currency === String(packet.currency || "").toUpperCase())
+    o.side === expectedSide
+    && o.currency === core.currency
+    && (
+      (core.offerId && (o.id === core.offerId || core.offerId.startsWith(`${o.id}-R`)))
+      || (packet.offerGroupId && o.offerGroupId === packet.offerGroupId)
+      || !core.offerId
+    )
   );
   if (!matchedOffer) return;
 
+  const offerRails = Array.isArray(matchedOffer.rails) && matchedOffer.rails.length
+    ? matchedOffer.rails.map((r) => String(r || "").trim()).filter(Boolean)
+    : [String(matchedOffer.rail || "").trim()].filter(Boolean);
+  const matchedRail = offerRails.find((r) => r.toLowerCase() === String(core.railName || "").trim().toLowerCase());
+  if (!matchedRail) return;
+
+  const expectedDepositBps = Number(matchedOffer.depositBps || MIN_DEPOSIT_BPS);
+  if (Number(core.depositBps) !== expectedDepositBps) return;
+
   const xmr = Number(BigInt(core.amountAtomic)) / 1e12;
+  if (matchedOffer.minXmr && xmr + 1e-9 < Number(matchedOffer.minXmr)) return;
   const peerRep = peerRepCache.get(core.initiatorNostrPub) || { settledTrades: 0, firstSeenAt: null, ageDays: 0 };
+  if (core.isTier0) {
+    const allowZero = Boolean(matchedOffer.allowFirstBuyZeroDeposit)
+      && matchedOffer.side === "MAKER_SELLS_XMR"
+      && Number(peerRep.settledTrades || 0) === 0
+      && BigInt(core.amountAtomic) <= TIER0_MAX_PICONERO;
+    if (!allowZero) return;
+  }
+  if (Number(matchedOffer.minPeerTrades || 0) > Number(peerRep.settledTrades || 0)) return;
   const tp = evaluateTwoPartyTradeLimit({
     amountXmr: xmr,
     offerMaxXmr: matchedOffer.maxXmr || MAX_PROTOCOL_TRADE_XMR,
@@ -3424,22 +3629,35 @@ async function handleIncomingMakerProposal(packet) {
   });
   if (!tp.allowed) return;
 
-  seenProposalTradeIds.add(tid);
+  const railName = matchedRail;
+  const effMakerRail = matchedOffer.isCustomRail ? `CUSTOM: ${railName}` : railName;
+  const timingPolicy = getRailTimingPolicy(effMakerRail);
+  if (timingPolicy.requiresNameMatch && Number(matchedOffer.minAccountAgeDays || 0) > 0) {
+    if (!verifiedBucket?.commitmentVerified || Number(verifiedBucket.accountAgeDays || 0) < Number(matchedOffer.minAccountAgeDays)) {
+      return;
+    }
+  }
+
   const makerRole = core.initiatorRole === 1 ? ROLE_INDEX.SELLER : ROLE_INDEX.BUYER;
   const cur = matchedOffer.currency;
   const meta = currencyMetaFor(cur);
-  const railName = String(packet.railName || matchedOffer.rails?.[0] || "Custom");
   const railObj = { id: railName, name: railName, tier: "INSTANT_PUSH", supportsMemo: true };
   const spot = spotRateFor(cur);
-  const eff = spot * (1 + Number(matchedOffer.marginBps || 0) / 10000);
-  const baseFiat = Number(packet.fiatAmount || (xmr * eff).toFixed(meta.decimals));
+  const eff = matchedOffer.nominalPrice && Number(matchedOffer.nominalPrice) > 0
+    ? Number(matchedOffer.nominalPrice)
+    : spot * (1 + Number(matchedOffer.marginBps || 0) / 10000);
+  const baseFiat = Number((xmr * eff).toFixed(meta.decimals));
+  if (Number(core.fiatAmount) > 0 && Math.abs(Number(core.fiatAmount) - baseFiat) > Math.max(1, baseFiat * 0.03)) {
+    return;
+  }
   const jitter = await computeCurrencyJitter({ tradeId: tid, baseAmount: baseFiat, currencyMeta: meta, railMeta: railObj });
-  if (Number(packet.fiatAmount) > 0) jitter.exactAmountToSend = Number(packet.fiatAmount);
-  const timingPolicy = getRailTimingPolicy(railName);
+
+  seenProposalTradeIds.add(tid);
+  const commitWinMins = Math.min(240, Math.max(15, Number(core.takerCommitWindowMins || 60)));
   const walletAddr = matchedOffer.walletAddress || loadSavedWallets()[0]?.address || "";
   const escrow = computeDualDepositEscrow({
     principalPiconero: BigInt(core.amountAtomic),
-    depositBps: core.depositBps,
+    depositBps: expectedDepositBps,
     isTier0: core.isTier0,
     buyerPayoutAddress: makerRole === ROLE_INDEX.BUYER ? (walletAddr || PROTOCOL_FEE_ADDRESS) : core.initiatorAddress,
     sellerRefundAddress: makerRole === ROLE_INDEX.SELLER ? (walletAddr || PROTOCOL_FEE_ADDRESS) : core.initiatorAddress
@@ -3462,8 +3680,8 @@ async function handleIncomingMakerProposal(packet) {
     code: cur,
     rail: railObj,
     railTimingPolicy: timingPolicy,
-    winMins: Math.round(core.paymentWindowSec / 60),
-    takerCommitWindowMins: Number(packet.takerCommitWindowMins || 60),
+    winMins: Math.round(timingPolicy.arrivalWindowSec / 60),
+    takerCommitWindowMins: commitWinMins,
     arbiterId: PINNED_ARBITER.id,
     arbiterPubHex: PINNED_ARBITER.pubHex,
     arbiterFeeAddress: PINNED_ARBITER.feeAddress,
@@ -3473,7 +3691,7 @@ async function handleIncomingMakerProposal(packet) {
     depositBps: escrow.sellerDepositBps,
     isTier0: core.isTier0,
     protocolBucketPayload: myBucketPayload,
-    peerBucketPayload: packet.initiatorBucketPayload || null,
+    peerBucketPayload: verifiedBucket,
     pendingProposal: packet,
     awaitingMakerAccept: true,
     unreadCount: 0,
@@ -3497,6 +3715,7 @@ async function handleIncomingMakerProposal(packet) {
     localRoomPubHex: roomPub,
     state: "AWAITING_MAKER_DECISION",
     createdAtUnix: Math.floor(Date.now() / 1000),
+    requestExpiresAtUnix: nowSec + commitWinMins * 60,
     banner: tr("room_incoming_req", "Incoming trade request"),
     ceremony: {
       role: makerRole === ROLE_INDEX.BUYER ? "BUYER" : "SELLER",
@@ -3540,7 +3759,9 @@ async function handleWatchedRoomPacket(rec, msg, ev) {
   if (msg.format === arbiterDeskMod.CONTRACT_SIGNED_FORMAT && msg.contract?.tradeId === rec.tradeId) {
     if (rec._dkgRunning || rec.ceremony?.depositReady) return;
     if (msg.accepterBucketPayload && !rec.peerBucketPayload) {
-      rec.peerBucketPayload = msg.accepterBucketPayload;
+      try {
+        rec.peerBucketPayload = await verifyProtocolPaymentPayload(msg.accepterBucketPayload);
+      } catch (_) {}
     }
     rec._dkgRunning = true;
     rec.banner = tr("room_deriving_escrow", "Accepted. Deriving 2-of-3 escrow address...");
@@ -3555,6 +3776,10 @@ async function handleWatchedRoomPacket(rec, msg, ev) {
         relays: relayList(),
         journal
       });
+      rec.dkgCompletedAtUnix = Math.floor(Date.now() / 1000);
+      rec.depositDeadlineUnix = rec.dkgCompletedAtUnix + Math.max(15, Number(rec.takerCommitWindowMins || 60)) * 60;
+      if (!makerDeskMod) makerDeskMod = await import("./lib/maker_desk.mjs");
+      cachedOffers = makerDeskMod.collapseOfferGroupFromBook(cachedOffers, { offerId: rec.offerId, offerGroupId: rec.offerGroupId, pubkey: rec.counterpartyPubHex });
       rec.banner = "Escrow address ready.";
       await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
       notifyUserTradeEvent("MoneroSouk", `Escrow address ready (${rec.tradeId})`, rec.tradeId);
@@ -3666,15 +3891,61 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+async function checkRemoteVersionPolicy() {
+  try {
+    const relays = relayList();
+    if (!relays.length) return;
+    const evs = await fetchOffersOnceLowData({
+      relays,
+      filter: buildVersionPolicyFilter(),
+      verifyEvent: verifyNostrEvent
+    });
+    const policy = await evaluateVerifiedVersionPolicy({
+      events: evs,
+      currentVersion: APP_CLIENT_VERSION,
+      verifyEvent: verifyNostrEvent
+    });
+    const banner = $("version-gate-banner");
+    const txt = $("version-gate-text");
+    const lnk = $("version-gate-link");
+    if (!banner || !txt || !lnk) return;
+    if (policy.active && (policy.mustUpdate || policy.updateAvailable)) {
+      versionGateHalted = Boolean(policy.mustUpdate);
+      versionGateAlert = policy.alertText
+        || (policy.mustUpdate
+          ? `${tr("ver_update_req", "Update required before starting new trades.")} (v${policy.minAllowedVersion}+)`
+          : `MoneroSouk v${policy.latestVersion} is available.`);
+      txt.textContent = versionGateAlert;
+      lnk.href = isOnionHost
+        ? "http://kkfytyloksrf77iewwwyiwhcnbybvo5uezu5r3wdxtxk5wnnd2cpofad.onion/releases/"
+        : policy.downloadUrl;
+      banner.classList.remove("hidden");
+    } else {
+      versionGateHalted = false;
+      versionGateAlert = "";
+      banner.classList.add("hidden");
+    }
+  } catch (_) {}
+}
+
 let appBooted = false;
+let roomTimerInterval = null;
 async function bootApp() {
   if (appBooted) return;
   appBooted = true;
   await initSignerWasm();
   await ensureSignerAbi();
   await loadNostrIdentity();
+  void checkRemoteVersionPolicy();
   await refreshOracle();
   void refreshGlobalOrderBook();
+  if (!roomTimerInterval) {
+    roomTimerInterval = setInterval(() => {
+      if (activeTrade && !$("view-room")?.classList.contains("hidden")) {
+        updateLiveRoomTimers(activeTrade);
+      }
+    }, 1000);
+  }
   const recoverable = await journal.listActiveTrades();
   for (const entry of recoverable) {
     if (entry.snapshot && entry.snapshot.tradeId) {

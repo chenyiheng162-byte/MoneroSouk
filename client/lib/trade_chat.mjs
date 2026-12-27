@@ -566,6 +566,10 @@ export class MultiRoomTradeWatcher {
 
   async _handleInboxEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    const nowMs = Date.now();
+    this._inboxWindow = (this._inboxWindow || []).filter((t) => nowMs - t < 60000);
+    if (this._inboxWindow.length >= 24) return false;
+    this._inboxWindow.push(nowMs);
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const plain = await this.decryptInbox(ev.pubkey, ev.content);

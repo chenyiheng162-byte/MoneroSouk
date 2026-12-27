@@ -13,6 +13,7 @@ import {
   verifyAnyTradeContract,
   computeDualDepositEscrow
 } from "./protocol.mjs";
+import { verifyProtocolPaymentPayload } from "./receipt.mjs";
 import { NostrRelayClient, signNostrEvent, verifyNostrEvent } from "./nostr_transport.mjs";
 import { conversationKeyFromSigner, encrypt as nip44Encrypt, decrypt as nip44Decrypt } from "./nip44.mjs";
 import { TradeRoomCeremony } from "./trade_room.mjs";
@@ -438,6 +439,27 @@ export function hydrateCeremony({ activeTrade, signer, transport, onPayoutReview
   return inst;
 }
 
+function canonicalBucketInProposal(b) {
+  if (!b || typeof b !== "object") return null;
+  const nc = b.nameCommitment && typeof b.nameCommitment === "object" ? {
+    format: String(b.nameCommitment.format || ""),
+    commitmentHex: String(b.nameCommitment.commitmentHex || "").toLowerCase(),
+    saltHex: String(b.nameCommitment.saltHex || "").toLowerCase(),
+    committedAt: Number(b.nameCommitment.committedAt || 0),
+    tokenCount: Number(b.nameCommitment.tokenCount || 1)
+  } : null;
+  return {
+    railId: String(b.railId || ""),
+    currency: String(b.currency || "").toUpperCase(),
+    requiresNameMatch: Boolean(b.requiresNameMatch),
+    committedHolderName: b.committedHolderName ? String(b.committedHolderName) : null,
+    accountDetails: String(b.accountDetails || ""),
+    addressNote: b.addressNote ? String(b.addressNote) : null,
+    commitmentHex: b.commitmentHex ? String(b.commitmentHex).toLowerCase() : null,
+    nameCommitment: nc
+  };
+}
+
 function canonicalProposalCore(p) {
   return {
     format: CONTRACT_PROPOSAL_FORMAT,
@@ -455,7 +477,12 @@ function canonicalProposalCore(p) {
     protocolFeeAddress: String(p.protocolFeeAddress || PROTOCOL_FEE_ADDRESS),
     paymentWindowSec: Number(p.paymentWindowSec || 5400),
     depositBps: Number(p.depositBps ?? 1500),
-    isTier0: Boolean(p.isTier0)
+    isTier0: Boolean(p.isTier0),
+    currency: String(p.currency || "USD").toUpperCase(),
+    railName: String(p.railName || ""),
+    fiatAmount: Number(p.fiatAmount || 0),
+    takerCommitWindowMins: Number(p.takerCommitWindowMins || 60),
+    initiatorBucketPayload: canonicalBucketInProposal(p.initiatorBucketPayload)
   };
 }
 
@@ -522,7 +549,10 @@ export async function verifyContractProposal({ packet, signer, requireSignature 
     const ok = await signer("BIP340_VERIFY", { pubHex: core.initiatorNostrPub, msgHex: digestHex, sigHex });
     if (!ok || !ok.valid) throw new Error("BAD_PROPOSAL_SIGNATURE");
   }
-  return { core, digestHex };
+  const verifiedBucket = core.initiatorBucketPayload
+    ? await verifyProtocolPaymentPayload(core.initiatorBucketPayload)
+    : null;
+  return { core, digestHex, verifiedBucket };
 }
 
 export async function wrapGiftPacket({ payload, toPubHex, signer }) {
@@ -653,25 +683,26 @@ export async function completeAndRunLiveDkg({
     if (packet.arbiterFeeAddress && String(packet.arbiterFeeAddress) !== wantArbFee) {
       throw new Error("PROPOSAL_ARBITER_FEE_MISMATCH");
     }
-    if (activeTrade.principalPiconero && String(packet.amountAtomic || "") !== String(activeTrade.principalPiconero)) {
+    const { core: pCore } = await verifyContractProposal({ packet, signer, requireSignature: true });
+    if (activeTrade.principalPiconero && String(pCore.amountAtomic) !== String(activeTrade.principalPiconero)) {
       throw new Error("PROPOSAL_AMOUNT_MISMATCH");
     }
     const buyerIsLocal = localRole === 1;
     const rawContract = {
-      tradeId: activeTrade.tradeId || packet.tradeId,
-      offerEventId: activeTrade.offerEventId || packet.offerEventId || activeTrade.tradeId || packet.tradeId,
-      buyerNostrPub: buyerIsLocal ? nostrPubHex : packet.initiatorNostrPub,
-      sellerNostrPub: buyerIsLocal ? packet.initiatorNostrPub : nostrPubHex,
+      tradeId: activeTrade.tradeId || pCore.tradeId,
+      offerEventId: activeTrade.offerEventId || pCore.offerEventId || activeTrade.tradeId || pCore.tradeId,
+      buyerNostrPub: buyerIsLocal ? nostrPubHex : pCore.initiatorNostrPub,
+      sellerNostrPub: buyerIsLocal ? pCore.initiatorNostrPub : nostrPubHex,
       arbiterNostrPub: wantArbPub,
-      buyerRoomPubHex: buyerIsLocal ? localPub : packet.initiatorRoomPubHex,
-      sellerRoomPubHex: buyerIsLocal ? packet.initiatorRoomPubHex : localPub,
-      buyerPayoutAddress: buyerIsLocal ? activeTrade.receiveAddress : packet.initiatorAddress,
-      sellerRefundAddress: buyerIsLocal ? packet.initiatorAddress : activeTrade.receiveAddress,
-      amountAtomic: String(activeTrade.principalPiconero || packet.amountAtomic),
+      buyerRoomPubHex: buyerIsLocal ? localPub : pCore.initiatorRoomPubHex,
+      sellerRoomPubHex: buyerIsLocal ? pCore.initiatorRoomPubHex : localPub,
+      buyerPayoutAddress: buyerIsLocal ? activeTrade.receiveAddress : pCore.initiatorAddress,
+      sellerRefundAddress: buyerIsLocal ? pCore.initiatorAddress : activeTrade.receiveAddress,
+      amountAtomic: String(activeTrade.principalPiconero || pCore.amountAtomic),
       feeBps: PROTOCOL_FEE_BPS_NUM,
       protocolFeeAddress: PROTOCOL_FEE_ADDRESS,
       arbiterFeeAddress: wantArbFee,
-      paymentWindowSec: Math.max(60, Number(activeTrade.winMins ? Number(activeTrade.winMins) * 60 : (packet.paymentWindowSec || 5400)))
+      paymentWindowSec: Math.max(60, Number(activeTrade.winMins ? Number(activeTrade.winMins) * 60 : (pCore.paymentWindowSec || 5400)))
     };
     if (activeTrade.depositBps != null || activeTrade.isTier0 != null || "depositBps" in packet || "isTier0" in packet) {
       if (activeTrade.depositBps != null && packet.depositBps != null && Number(packet.depositBps) !== Number(activeTrade.depositBps)) {
@@ -923,6 +954,21 @@ export async function runRelease({ activeTrade, signer, relays = [], onPayoutRev
         : randomHex(32));
       let plan;
       if (mode === "CANCEL_REFUND") {
+        const st = String(activeTrade.state || "");
+        if (
+          st === "FIAT_MARKED_SENT"
+          || st === "FIAT_RECEIVED_HOLD_ACTIVE"
+          || st === "FIAT_RECEIVED_READY_TO_RELEASE"
+          || (activeTrade.cancelLocked && st !== "MUTUAL_REFUND_READY")
+        ) {
+          throw new Error("CANCEL_LOCKED_AFTER_FIAT_SENT");
+        }
+        const nowCancelSec = Math.floor(Date.now() / 1000);
+        const payDeadline = Number(activeTrade.arrivalDeadlineUnix ?? activeTrade.paymentDeadlineUnix ?? 0);
+        const expiredUnpaid = st === "DEPOSIT_LOCKED_10_CONFS" && payDeadline > 0 && nowCancelSec > payDeadline;
+        if (st !== "EXPIRED_UNPAID_CANCELABLE" && st !== "MUTUAL_REFUND_READY" && !expiredUnpaid) {
+          throw new Error("CANCEL_REFUND_WINDOW_ACTIVE");
+        }
         plan = { ...escrow.plans.preFiatCancel, coalition: [ceremony.roleIndex, 3] };
       } else if (activeTrade.disputed || activeTrade.feeRouting === "ARBITER") {
         const ruling = activeTrade.arbiterRuling || null;
@@ -1384,7 +1430,17 @@ export async function mountArbiterDesk({
     const tradeId = String((msg && msg.trade_id) || "").trim();
     if (!tradeId || tradeId.length > 96 || desk.trades.has(tradeId) || desk.inflightInvites.has(tradeId)) return;
     if (!msg.contract || !msg.contractSignatures) return;
-    if (desk.trades.size >= 64 || desk.activeDkgs >= 4) return;
+    if (desk.activeDkgs >= 4) return;
+    const nowAdm = Date.now();
+    desk.globalInviteTimes = (desk.globalInviteTimes || []).filter((t) => nowAdm - t < 60000);
+    if (desk.globalInviteTimes.length >= 16) return;
+    desk.globalInviteTimes.push(nowAdm);
+    if (desk.trades.size >= 64) {
+      for (const [oldId] of desk.trades) {
+        if (!desk.tickets.has(oldId)) { desk.trades.delete(oldId); break; }
+      }
+      if (desk.trades.size >= 64) return;
+    }
     const sender = String((ev && ev.pubkey) || "").toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(sender)) return;
     const nowPre = Date.now();
@@ -1408,6 +1464,9 @@ export async function mountArbiterDesk({
     try {
       const check = await verifyAnyTradeContract({ contract: msg.contract, signatures: msg.contractSignatures, signer: signerCall });
       const contract = check.contract;
+      if (contract.buyerNostrPub === contract.sellerNostrPub || contract.buyerRoomPubHex === contract.sellerRoomPubHex) {
+        throw new Error("INVITE_SELF_TRADE_REJECTED");
+      }
       const allowedSenders = [
         contract.buyerRoomPubHex, contract.sellerRoomPubHex,
         contract.buyerNostrPub, contract.sellerNostrPub
@@ -1484,7 +1543,15 @@ export async function mountArbiterDesk({
         });
         await client.publish(acceptEv);
       }
-      await ceremony.runDkg();
+      let dkgTimer = null;
+      try {
+        await Promise.race([
+          ceremony.runDkg(),
+          new Promise((_, rej) => { dkgTimer = setTimeout(() => rej(new Error("ARBITER_DKG_TIMEOUT")), 30000); })
+        ]);
+      } finally {
+        if (dkgTimer) clearTimeout(dkgTimer);
+      }
       trade.ceremony = ceremony;
       trade.depositAddress = ceremony.depositAddress;
       trade.keysHex = ceremony.keysHex;

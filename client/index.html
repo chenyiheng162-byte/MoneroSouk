@@ -41,6 +41,10 @@
         </div>
       </header>
 
+      <div id="version-gate-banner" class="nudge version-gate hidden" role="alert">
+        <span id="version-gate-text"></span>
+        <a id="version-gate-link" class="btn-primary small" href="https://github.com/expatri0tic/MoneroSouk/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="ver_update_btn">Update Now</a>
+      </div>
       <div id="nudge-bar" class="nudge hidden"></div>
 
       <div id="info-popover" class="info-popover hidden" role="region" aria-live="polite">
@@ -437,11 +441,13 @@
 
         <!-- Phase 1 Card: Match & Commit Window -->
         <div id="room-card-1" class="wiz-window">
+          <div id="room-step1-guide" class="guide-box"></div>
           <div id="room-match-summary" class="summary"></div>
           <div id="room-maker-decision" class="actions hidden">
             <button id="btn-accept-trade" class="btn-primary" type="button" data-i18n="room_accept_btn">Accept Trade</button>
             <button id="btn-decline-trade" class="btn-ghost" type="button" data-i18n="room_decline_btn">Pass</button>
           </div>
+          <button id="btn-cancel-match" class="btn-ghost" type="button" data-i18n="room_cancel_req_btn">Cancel Trade Request</button>
           <details id="room-handshake" class="tech-details hidden">
             <summary>Direct Contract Exchange (if relays are offline)</summary>
             <div class="drawer-body">
@@ -454,6 +460,7 @@
 
         <!-- Phase 2 Card: Lock Monero & Paste TXID -->
         <div id="room-card-2" class="wiz-window hidden">
+          <div id="room-deposit-timer" class="guide-box"></div>
           <div id="room-escrow-dest" class="summary"></div>
           <div class="actions">
             <button id="btn-copy-escrow-addr" class="btn-ghost small" type="button">Copy Escrow Address</button>
@@ -474,6 +481,7 @@
 
           <button id="btn-conf" class="btn-primary" type="button" data-i18n="room_verify_deposit_btn">Verify Deposit</button>
           <button id="btn-cancel-refund" class="btn-ghost" type="button">Cancel &amp; Return Deposits</button>
+          <button id="btn-abandon-unfunded" class="btn-ghost small hidden" type="button" data-i18n="room_close_unfunded_btn">Close Expired Unfunded Trade</button>
         </div>
 
         <!-- Phase 3 Card: Two-Timer Payment, Pre-Payment Mismatch & Name Match -->
@@ -572,7 +580,7 @@
 
         <div id="prof-community-box" class="subcard">
           <div class="actions">
-            <a id="btn-prof-matrix" class="btn-ghost small" href="https://matrix.to/#/#monerosouk:matrix.org" target="_blank" rel="noopener noreferrer" data-i18n="prof_join_matrix_btn">Join #monerosouk:matrix.org</a>
+            <a id="btn-prof-matrix" class="btn-ghost small" href="https://matrix.to/#/#general:monerosouk.com" target="_blank" rel="noopener noreferrer" data-i18n="prof_join_matrix_btn">Join #general:monerosouk.com</a>
             <button id="btn-prof-copy-ref" class="btn-ghost small" type="button" data-i18n="prof_copy_ref_btn">Copy Referral Link</button>
           </div>
           <small id="out-prof-ref" class="sub mono" dir="ltr"></small>

@@ -22,6 +22,8 @@ public class TradeGuardService extends Service {
     public static final String EXTRA_TRADES = "active_trades";
     public static final String EXTRA_OFFERS = "active_offers";
     public static final String EXTRA_TRADE_ID = "trade_id";
+    public static final String EXTRA_INTENT_TOKEN = "msouk_intent_token";
+    public static final String INTERNAL_INTENT_TOKEN = java.util.UUID.randomUUID().toString();
 
     private static final int NOTIF_ID_GUARD = 3001;
     private static final AtomicInteger ALERT_SEQ = new AtomicInteger(4000);
@@ -67,7 +69,7 @@ public class TradeGuardService extends Service {
         Intent tap = new Intent(ctx, MainActivity.class);
         tap.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (tradeId != null && !tradeId.isEmpty()) {
-            tap.putExtra(EXTRA_TRADE_ID, tradeId);
+            tap.putExtra(EXTRA_INTENT_TOKEN, INTERNAL_INTENT_TOKEN).putExtra(EXTRA_TRADE_ID, tradeId);
         }
         int reqCode = (tradeId != null && !tradeId.isEmpty()) ? (tradeId.hashCode() & 0x7fffffff) : ALERT_SEQ.incrementAndGet();
         PendingIntent pi = PendingIntent.getActivity(

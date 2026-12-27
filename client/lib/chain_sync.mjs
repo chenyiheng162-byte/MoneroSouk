@@ -318,18 +318,35 @@ export async function scanLiveDeposit({
     if (!rec) throw new Error("DEPOSIT_TX_NOT_FOUND");
     return rec;
   });
+  const canonicalScanJson = (raw) => {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    const j = JSON.parse(raw);
+    return JSON.stringify({
+      vout: j.vout || null,
+      extra: j.extra || null,
+      unlock_time: j.unlock_time ?? null,
+      ecdhInfo: j.rct_signatures?.ecdhInfo || null,
+      outPk: j.rct_signatures?.outPk || null
+    });
+  };
   const txRecord = records[0];
   const refHash = String(txRecord.tx_hash || wantId).toLowerCase();
   const refHeight = Number(txRecord.block_height || 0);
   const refInPool = txRecord.in_pool === true;
   const refHex = String(txRecord.as_hex || "").toLowerCase();
+  if (!/^[0-9a-f]+$/.test(refHex)) throw new Error("DEPOSIT_RAW_TX_MISSING");
+  const refJsonShape = canonicalScanJson(txRecord.as_json);
+  if (!refJsonShape) throw new Error("DEPOSIT_TX_NOT_DECODED");
   for (const rec of records.slice(1)) {
     if (String(rec.tx_hash || "").toLowerCase() !== refHash) throw new Error("DEPOSIT_TX_MISMATCH_ACROSS_NODES");
     if (Number(rec.block_height || 0) !== refHeight || (rec.in_pool === true) !== refInPool) {
       throw new Error("DEPOSIT_HEIGHT_MISMATCH_ACROSS_NODES");
     }
-    if (refHex && String(rec.as_hex || "").toLowerCase() !== refHex) {
+    if (String(rec.as_hex || "").toLowerCase() !== refHex) {
       throw new Error("DEPOSIT_TX_MISMATCH_ACROSS_NODES");
+    }
+    if (canonicalScanJson(rec.as_json) !== refJsonShape) {
+      throw new Error("DEPOSIT_JSON_MISMATCH_ACROSS_NODES");
     }
   }
   let height = chainHeight;
@@ -337,7 +354,7 @@ export async function scanLiveDeposit({
     const info = await getLookupPoolInfo(list, { fetchImpl, timeoutMs });
     height = Math.min(...info.infos.map((i) => Number(i.height || 0)));
   }
-  const txJson = typeof txRecord.as_json === "string" ? JSON.parse(txRecord.as_json) : null;
+  const txJson = JSON.parse(txRecord.as_json);
   return {
     ...scanDepositTx({ txRecord, txJson, viewScalarHex, spendPubHex, chainHeight: height }),
     chainHeight: height
@@ -454,12 +471,28 @@ export async function prepareLiveDepositInput({
   if (blockHeight <= 0 || confs < minConfirmations) throw new Error(`DEPOSIT_INSUFFICIENT_CONFS:${confs}`);
   const txHex = String(txRecord.as_hex || "").toLowerCase();
   if (!/^[0-9a-f]+$/.test(txHex)) throw new Error("DEPOSIT_RAW_TX_MISSING");
+  const canonicalPrepJson = (raw) => {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    const j = JSON.parse(raw);
+    return JSON.stringify({
+      vout: j.vout || null,
+      extra: j.extra || null,
+      unlock_time: j.unlock_time ?? null,
+      ecdhInfo: j.rct_signatures?.ecdhInfo || null,
+      outPk: j.rct_signatures?.outPk || null
+    });
+  };
+  const refJsonShape = canonicalPrepJson(txRecord.as_json);
+  if (!refJsonShape) throw new Error("DEPOSIT_TX_NOT_DECODED");
   const refIdxJson = Array.isArray(txRecord.output_indices) && txRecord.output_indices.length
     ? JSON.stringify(txRecord.output_indices)
     : null;
   for (const rec of records.slice(1)) {
     if (String(rec.as_hex || "").toLowerCase() !== txHex) throw new Error("DEPOSIT_TX_MISMATCH_ACROSS_NODES");
     if (Number(rec.block_height || 0) !== blockHeight) throw new Error("DEPOSIT_HEIGHT_MISMATCH_ACROSS_NODES");
+    if (canonicalPrepJson(rec.as_json) !== refJsonShape) {
+      throw new Error("DEPOSIT_JSON_MISMATCH_ACROSS_NODES");
+    }
     if (refIdxJson && JSON.stringify(rec.output_indices || []) !== refIdxJson) {
       throw new Error("OUTPUT_INDICES_MISMATCH_ACROSS_NODES");
     }
@@ -468,8 +501,7 @@ export async function prepareLiveDepositInput({
   if (!txHashRes || String(txHashRes.txidHex || "").toLowerCase() !== wantId) {
     throw new Error("DEPOSIT_TX_HASH_MISMATCH");
   }
-  const txJson = typeof txRecord.as_json === "string" ? JSON.parse(txRecord.as_json) : null;
-  if (!txJson) throw new Error("DEPOSIT_TX_NOT_DECODED");
+  const txJson = JSON.parse(txRecord.as_json);
   const scanned = scanTransactionOutputs({ tx: txJson, viewScalarHex, spendPubHex });
   if (!scanned.matches || !scanned.matches.length) throw new Error("DEPOSIT_OUTPUT_NOT_FOUND");
   const oIndexes = refIdxJson
