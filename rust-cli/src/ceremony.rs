@@ -390,6 +390,24 @@ impl RoomSession {
         let keys_b = hex::decode(keys_hex).map_err(|_| "BAD_KEYS_HEX")?;
         let tx_b = hex::decode(tx_hex).map_err(|_| "BAD_TX_HEX")?;
         let lock_b = hex::decode(lock_hex).map_err(|_| "BAD_LOCK_HEX")?;
+        let real_miner_fee = abi::tx_necessary_fee(&tx_b).map_err(|e| format!("TX_NECESSARY_FEE:{e}"))?;
+        let prop_miner_fee: u64 = prop["minerFee"].as_str().ok_or("ESCROW_BAD_MINER_FEE")?.parse().map_err(|_| "ESCROW_BAD_MINER_FEE")?;
+        if prop_miner_fee != real_miner_fee {
+            return Err("ESCROW_MINER_FEE_MISMATCH".into());
+        }
+        let expected_fee_amt: u64 = if fee_bps == 0 {
+            0
+        } else {
+            u64::try_from((u128::from(fee_base_amount) * u128::from(fee_bps)) / 10_000).map_err(|_| "ESCROW_FEE_OVERFLOW")?
+        };
+        let prop_fee_amt: u64 = prop["feeAmount"].as_str().ok_or("ESCROW_BAD_FEE_AMT")?.parse().map_err(|_| "ESCROW_BAD_FEE_AMT")?;
+        if prop_fee_amt != expected_fee_amt {
+            return Err("ESCROW_FEE_AMOUNT_MISMATCH".into());
+        }
+        let prop_sec_amt: u64 = prop["secondaryAmount"].as_str().ok_or("ESCROW_BAD_SEC_AMT")?.parse().map_err(|_| "ESCROW_BAD_SEC_AMT")?;
+        if prop_sec_amt != secondary_amount {
+            return Err("ESCROW_SECONDARY_AMOUNT_MISMATCH".into());
+        }
         let seed = random_bytes_32()?;
         let pre = abi::tx_preprocess_escrow(
             &keys_b, &tx_b, &seed, &lock_b,
@@ -424,10 +442,10 @@ impl RoomSession {
         Ok(EscrowSignResult {
             txid_hex,
             tx_hex: signed_tx_hex,
-            miner_fee: prop["minerFee"].as_str().unwrap_or("0").to_string(),
-            input_total: prop["inputTotal"].as_str().unwrap_or("0").to_string(),
-            fee_amount: prop["feeAmount"].as_str().unwrap_or("0").to_string(),
-            secondary_amount: prop["secondaryAmount"].as_str().unwrap_or("0").to_string(),
+            miner_fee: real_miner_fee.to_string(),
+            input_total: local_total.to_string(),
+            fee_amount: expected_fee_amt.to_string(),
+            secondary_amount: secondary_amount.to_string(),
             tx_lock_digest_hex: lock_hex.to_string(),
         })
     }

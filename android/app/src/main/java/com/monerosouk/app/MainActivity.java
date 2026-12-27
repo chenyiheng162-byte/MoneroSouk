@@ -1,10 +1,14 @@
 package com.monerosouk.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -39,12 +43,17 @@ public class MainActivity extends Activity {
     private static final String KEY_TOR_PROXY = "tor_proxy_uri";
     private static final int REQ_PICK_FILE = 1001;
     private static final int REQ_SAVE_FILE = 1002;
+    private static final int REQ_POST_NOTIFS = 1003;
     private static final int BG_COLOR = 0xFF0D1117;
 
     private WebView webView;
     private ValueCallback<Uri[]> fileUploadCallback;
     private String pendingSaveContent;
     private Object backInvokedCallback;
+    private volatile boolean activityResumed = false;
+    private volatile boolean guardActive = false;
+    private boolean notifPermRequested = false;
+    private String pendingOpenTradeId = null;
     private final Executor mainExecutor = this::runOnUiThread;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -182,11 +191,66 @@ public class MainActivity extends Activity {
             backInvokedCallback = cb;
         }
 
+        TradeGuardService.ensureChannels(this);
+        captureTradeIntent(getIntent());
+
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
         } else {
             webView.loadUrl(START_URL);
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureTradeIntent(intent);
+        flushPendingOpenTrade();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        if (webView != null) {
+            webView.onResume();
+        }
+        flushPendingOpenTrade();
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        if (webView != null && !guardActive) {
+            webView.onPause();
+        }
+        super.onPause();
+    }
+
+    private void captureTradeIntent(Intent intent) {
+        if (intent == null) return;
+        String tid = intent.getStringExtra(TradeGuardService.EXTRA_TRADE_ID);
+        if (tid != null && !tid.isEmpty()) {
+            pendingOpenTradeId = tid.replaceAll("[^A-Za-z0-9_-]", "");
+            intent.removeExtra(TradeGuardService.EXTRA_TRADE_ID);
+        }
+    }
+
+    private void flushPendingOpenTrade() {
+        if (webView == null || pendingOpenTradeId == null || pendingOpenTradeId.isEmpty()) return;
+        final String tid = pendingOpenTradeId;
+        webView.postDelayed(() -> {
+            if (webView == null) return;
+            webView.evaluateJavascript(
+                    "(typeof window.__msoukOpenTrade === 'function' && window.__msoukOpenTrade('" + tid + "')) ? '1' : '0'",
+                    val -> {
+                        if (val != null && val.contains("1") && tid.equals(pendingOpenTradeId)) {
+                            pendingOpenTradeId = null;
+                        }
+                    }
+            );
+        }, 180);
     }
 
     @SuppressWarnings("deprecation")
@@ -201,11 +265,15 @@ public class MainActivity extends Activity {
     }
 
     private void handleBackNavigation() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            finish();
+        if (webView == null) {
+            return;
         }
+        webView.evaluateJavascript("(typeof window.__msoukBack === 'function' && window.__msoukBack()) ? '1' : '0'", value -> {
+            String clean = value == null ? "" : value.replace("\"", "").trim();
+            if (!"1".equals(clean) && webView.canGoBack()) {
+                webView.goBack();
+            }
+        });
     }
 
     @SuppressWarnings("deprecation")
@@ -317,6 +385,84 @@ public class MainActivity extends Activity {
                 return "";
             }
             return getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_TOR_PROXY, "");
+        }
+
+        @JavascriptInterface
+        public void quitApp() {
+            runOnUiThread(() -> {
+                guardActive = false;
+                try {
+                    stopService(new Intent(MainActivity.this, TradeGuardService.class));
+                } catch (Exception ignored) {}
+                finishAndRemoveTask();
+            });
+        }
+
+        @JavascriptInterface
+        public void setTradeGuardActive(boolean active, int activeTrades, int activeOffers) {
+            final int safeTrades = Math.max(0, activeTrades);
+            final int safeOffers = Math.max(0, activeOffers);
+            final boolean shouldRun = active && (safeTrades > 0 || safeOffers > 0);
+            guardActive = shouldRun;
+            runOnUiThread(() -> {
+                if (shouldRun && Build.VERSION.SDK_INT >= 33 && !notifPermRequested) {
+                    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        notifPermRequested = true;
+                        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIFS);
+                    }
+                }
+                Intent svc = new Intent(MainActivity.this, TradeGuardService.class);
+                if (shouldRun) {
+                    svc.setAction(TradeGuardService.ACTION_START_OR_UPDATE);
+                    svc.putExtra(TradeGuardService.EXTRA_TRADES, safeTrades);
+                    svc.putExtra(TradeGuardService.EXTRA_OFFERS, safeOffers);
+                    try {
+                        startForegroundService(svc);
+                    } catch (Exception ignored) {}
+                } else {
+                    svc.setAction(TradeGuardService.ACTION_STOP);
+                    try {
+                        stopService(svc);
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void notifyTradeEvent(String title, String body, String tradeId) {
+            String cleanId = tradeId == null ? "" : tradeId.replaceAll("[^A-Za-z0-9_-]", "");
+            runOnUiThread(() -> TradeGuardService.postTradeAlert(MainActivity.this, title, body, cleanId));
+        }
+
+        @JavascriptInterface
+        public boolean isAppInForeground() {
+            return activityResumed;
+        }
+
+        @JavascriptInterface
+        public boolean isBackgroundUnrestricted() {
+            PowerManager pm = getSystemService(PowerManager.class);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        }
+
+        @JavascriptInterface
+        public void requestBatteryUnrestricted() {
+            runOnUiThread(() -> {
+                PowerManager pm = getSystemService(PowerManager.class);
+                if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+                try {
+                    @SuppressLint("BatteryLife")
+                    Intent req = new Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:" + getPackageName())
+                    );
+                    startActivity(req);
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Exception ignored) {}
+                }
+            });
         }
 
         @JavascriptInterface

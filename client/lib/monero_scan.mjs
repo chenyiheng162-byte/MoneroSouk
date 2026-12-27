@@ -104,7 +104,11 @@ export function scanTransactionOutputs({ tx, viewScalarHex, spendPubHex }) {
       ? target.tagged_key.key
       : target.key;
     if (typeof keyHex !== "string" || !/^[0-9a-fA-F]{64}$/.test(keyHex)) continue;
-    const candidates = additional[i] ? [primary, additional[i]] : [primary];
+    const candidates = [primary];
+    if (additional[i]) candidates.push(additional[i]);
+    for (const extraKey of additional.slice(0, 16)) {
+      if (!candidates.includes(extraKey)) candidates.push(extraKey);
+    }
     for (const txPub of candidates) {
       const derived = bytesToHex(deriveOneTimeOutputKey({
         txPubKey: txPub,

@@ -181,18 +181,22 @@ export async function startArbiterSentinel({
     }
   }
 
-  function checkPartyRateLimit(partyKey) {
+  const senderActiveDkgs = new Map();
+  function checkPartyRateLimit(partyKey, maxPerWindow = 8) {
     const now = Date.now();
     for (const [k, rec] of partyInviteWindow.entries()) {
       if (now - rec.startMs > 600000) partyInviteWindow.delete(k);
     }
     const cur = partyInviteWindow.get(partyKey);
     if (!cur) {
-      if (partyInviteWindow.size >= 512) return false;
+      if (partyInviteWindow.size >= 1024) {
+        const oldest = partyInviteWindow.keys().next().value;
+        if (oldest !== undefined) partyInviteWindow.delete(oldest);
+      }
       partyInviteWindow.set(partyKey, { count: 1, startMs: now });
       return true;
     }
-    if (cur.count >= 8) return false;
+    if (cur.count >= maxPerWindow) return false;
     cur.count += 1;
     return true;
   }
@@ -204,7 +208,7 @@ export async function startArbiterSentinel({
     for (const t of ordered) {
       if (trades.size < maxStoredTrades) break;
       if (alertedTrades.has(t.tradeId)) continue;
-      if (Number(t.createdAt || 0) < cutoff || trades.size >= maxStoredTrades) {
+      if (Number(t.createdAt || 0) < cutoff) {
         trades.delete(t.tradeId);
         unindexTradeRecord(t);
         try { fs.unlinkSync(path.join(tradesDir, `${safeFileSlug(t.tradeId)}.json`)); } catch (_) {}
@@ -249,9 +253,13 @@ export async function startArbiterSentinel({
     if (!msg.contract || !msg.contractSignatures) return;
     if (activeDkgs >= maxConcurrentDkgs) return;
     const sender = String((ev && ev.pubkey) || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(sender)) return;
+    const senderBusy = senderActiveDkgs.get(sender) || 0;
+    if (senderBusy >= 2 || !checkPartyRateLimit(`sender:${sender}`, 6)) return;
 
     inflight.add(tradeId);
     activeDkgs += 1;
+    senderActiveDkgs.set(sender, senderBusy + 1);
     try {
       const check = await verifyAnyTradeContract({
         contract: msg.contract,
@@ -340,6 +348,9 @@ export async function startArbiterSentinel({
     } finally {
       inflight.delete(tradeId);
       activeDkgs = Math.max(0, activeDkgs - 1);
+      const rem = (senderActiveDkgs.get(sender) || 1) - 1;
+      if (rem <= 0) senderActiveDkgs.delete(sender);
+      else senderActiveDkgs.set(sender, rem);
     }
   }
 

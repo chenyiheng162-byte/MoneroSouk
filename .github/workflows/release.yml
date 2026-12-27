@@ -67,6 +67,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: "8.10.2"
+      - name: Configure Maven Central mirror to avoid runner 429 rate limits
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-central-mirror.gradle << 'EOF'
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+              }
+              settings.dependencyResolutionManagement.repositories {
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+              }
+          }
+          EOF
       - name: Build unsigned release APK (F-Droid clean, zero Play Services)
         run: |
           gradle -p android assembleRelease --no-daemon

@@ -2,7 +2,7 @@
 
 `monerosouk` is a standalone compiled Rust terminal client for people who prefer trading with zero browser surface and zero JavaScript. It embeds the same 2-of-3 threshold signer (`rust-signer`) used by the Android app and web bundle, routes WebSockets and DNS remotely over Tor SOCKS5, and guides you through one step at a time when you run `monerosouk wizard`.
 
-Mainnet Beta (`v0.3.0-beta.1`) is unaudited and enforces a 1 XMR maximum per trade.
+Mainnet Beta (`v0.3.0-beta.2`) is unaudited and uses the 13-rank trade-limit ladder from 0.20 XMR starter to Sultan unlimited.
 
 ### Download and GPG Verification
 
@@ -20,7 +20,7 @@ Verify `SHA256SUMS-RELEASE.txt.asc` against `SHA256SUMS-RELEASE.txt` from GitHub
 ```bash
 gpg --verify SHA256SUMS-RELEASE.txt.asc SHA256SUMS-RELEASE.txt
 sha256sum -c --ignore-missing SHA256SUMS-RELEASE.txt
-sudo install -m 0755 monerosouk-v0.3.0-beta.1-linux-x86_64 /usr/local/bin/monerosouk
+sudo install -m 0755 monerosouk-v0.3.0-beta.2-linux-x86_64 /usr/local/bin/monerosouk
 
 ```
 
@@ -29,7 +29,7 @@ To compile from source instead, verify the signed Git tag and build with Cargo:
 ```bash
 git clone https://github.com/expatri0tic/MoneroSouk.git
 cd MoneroSouk
-git tag -v v0.3.0-beta.1
+git tag -v v0.3.0-beta.2
 cargo build --manifest-path rust-cli/Cargo.toml --release --bin monerosouk
 
 ```
@@ -124,3 +124,23 @@ monerosouk --tor 127.0.0.1:9050 escrow-sign \
 
 ```
 
+### 13-Rank Trade Limit Ladder
+
+Every trade enforces the two-party rank bound `min(offerMax, makerCap, takerCap)` based on each trader's verified fee-anchored settlement count and active days since their first settled trade:
+
+| Rank | Min Verified Trades | Min Active Days | Visual Sublevels | Max Per Trade |
+|---|---:|---:|---:|---:|
+| Starter | 0 | 0d | None | 0.20 XMR |
+| Bronze | 1 | 7d | 2 (I-II) | 0.30 XMR |
+| Iron | 2 | 14d | 2 (I-II) | 0.40 XMR |
+| Steel | 6 | 21d | 2 (I-II) | 0.60 XMR |
+| Obsidian | 8 | 28d | 2 (I-II) | 0.80 XMR |
+| Silver | 10 | 35d | 3 (I-III) | 1.00 XMR |
+| Gold | 20 | 42d | 3 (I-III) | 2.00 XMR |
+| Platinum | 30 | 56d | 3 (I-III) | 3.00 XMR |
+| Emerald | 40 | 84d | 4 (I-IV) | 4.00 XMR |
+| Ruby | 50 | 112d | 4 (I-IV) | 5.00 XMR |
+| Diamond | 75 | 175d | 4 (I-IV) | 7.50 XMR |
+| Red Diamond | 100 | 364d | 4 (I-IV) | 10.00 XMR |
+| Master | 250 | 525d | 5 (I-V) | 25.00 XMR |
+| Sultan | 500 | 728d | 5 (I-V) | Unlimited |

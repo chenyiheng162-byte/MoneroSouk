@@ -3,7 +3,8 @@ import {
   canonicalJsonBytes,
   isMainnetAddress,
   MIN_DEPOSIT_BPS,
-  MAX_DEPOSIT_BPS
+  MAX_DEPOSIT_BPS,
+  normalizeCustomRailName
 } from "./protocol.mjs";
 import { formatAnonNym } from "./identity.mjs";
 export const OFFER_NAMESPACE = "monerosouk-v1";
@@ -59,6 +60,23 @@ export function buildGlobalOrderBookFilter({ currency = null, side = null, limit
   }
   return filter;
 }
+export function buildTradeReceiptFilter({ pubkeys = null, limit = 120 } = {}) {
+  const capped = Math.min(Math.max(1, Number(limit || 120)), 150);
+  const filter = {
+    kinds: [KIND_TRADE_RECEIPT],
+    "#t": [OFFER_NAMESPACE],
+    limit: capped
+  };
+  if (Array.isArray(pubkeys)) {
+    const clean = [...new Set(
+      pubkeys
+        .map((p) => String(p || "").toLowerCase())
+        .filter((p) => /^[0-9a-f]{64}$/.test(p))
+    )].slice(0, 64);
+    if (clean.length) filter["#p"] = clean;
+  }
+  return filter;
+}
 export function parseNip69OrderEvent(ev) {
   if (!ev || ev.kind !== KIND_P2P_ORDER || !Array.isArray(ev.tags)) return null;
   const tag = (name) => {
@@ -76,9 +94,20 @@ export function parseNip69OrderEvent(ev) {
   if (!offerId) return null;
   const fa = ev.tags.find((t) => Array.isArray(t) && t[0] === "fa") || [];
   const pmTag = ev.tags.find((t) => Array.isArray(t) && t[0] === "pm") || [];
-  const rails = Array.isArray(body.rails) && body.rails.length
+  const isCustomRail = Boolean(body.isCustomRail);
+  const rawRails = Array.isArray(body.rails) && body.rails.length
     ? body.rails.map(String)
     : pmTag.slice(1).map(String).filter(Boolean);
+  const rails = [];
+  for (const r of rawRails) {
+    if (isCustomRail) {
+      try { rails.push(normalizeCustomRailName(r)); } catch (_) {}
+    } else {
+      const s = String(r || "").trim();
+      if (s) rails.push(s);
+    }
+  }
+  if (isCustomRail && rails.length === 0) return null;
   const kSide = tag("k").toLowerCase();
   const side = body.side || (kSide === "buy" ? "MAKER_BUYS_XMR" : "MAKER_SELLS_XMR");
   const min = Number(body.amountMin ?? fa[1]);
@@ -99,14 +128,18 @@ export function parseNip69OrderEvent(ev) {
     rail: rails[0] || String(body.rail || ""),
     amountMin: Number.isFinite(min) ? min : null,
     amountMax: Number.isFinite(max) ? max : null,
-    marginBps: Number(body.marginBps ?? Math.round(Number(tag("premium") || 0) * 100)),
+    minXmr: body.minXmr != null && Number.isFinite(Number(body.minXmr)) && Number(body.minXmr) > 0 ? Number(body.minXmr) : null,
+    maxXmr: body.maxXmr != null && Number.isFinite(Number(body.maxXmr)) && Number(body.maxXmr) > 0 ? Number(body.maxXmr) : null,
+    marginBps: Number.isFinite(Number(body.marginBps ?? Math.round(Number(tag("premium") || 0) * 100)))
+      ? Math.max(-5000, Math.min(50000, Number(body.marginBps ?? Math.round(Number(tag("premium") || 0) * 100))))
+      : 0,
     pricingMode: String(body.pricingMode || "FLOATING_SPOT"),
     floorPriceFiat: body.floorPriceFiat ?? null,
     ceilingPriceFiat: body.ceilingPriceFiat ?? null,
     depositBps,
     allowFirstBuyZeroDeposit: Boolean(body.allowFirstBuyZeroDeposit ?? (tag("tier0") === "1")),
     offerGroupId: body.offerGroupId ? String(body.offerGroupId) : (tag("og") || null),
-    isCustomRail: Boolean(body.isCustomRail),
+    isCustomRail,
     customDetails: String(body.customDetails || ""),
     minSettledTrades: Math.max(0, Number(body.minSettledTrades || 0)),
     minAccountAgeDays: Math.max(0, Number(body.minAccountAgeDays || 0)),
@@ -140,6 +173,12 @@ export function parseOfferEvent(ev) {
   const max = Number(body.amountMax ?? tag("max"));
   const pubkey = ev.pubkey ? String(ev.pubkey).toLowerCase() : null;
   const rail = String(body.rail ?? tag("rail"));
+  let cleanRail = rail.trim();
+  if (body.isCustomRail) {
+    try { cleanRail = normalizeCustomRailName(rail); } catch (_) { return null; }
+  }
+  const rawMargin = Number(body.marginBps || 0);
+  const marginBps = Number.isFinite(rawMargin) ? Math.max(-5000, Math.min(50000, rawMargin)) : 0;
   return {
     id: ev.id || null,
     kind: KIND_RESTING_OFFER,
@@ -149,11 +188,11 @@ export function parseOfferEvent(ev) {
     offerId,
     side: String(body.side ?? tag("s")),
     currency: String(body.currency ?? tag("c")).toUpperCase(),
-    rails: rail ? [rail] : [],
-    rail,
+    rails: cleanRail ? [cleanRail] : [],
+    rail: cleanRail,
     amountMin: Number.isFinite(min) ? min : null,
     amountMax: Number.isFinite(max) ? max : null,
-    marginBps: Number(body.marginBps || 0),
+    marginBps,
     pricingMode: String(body.pricingMode || "FLOATING_SPOT"),
     floorPriceFiat: body.floorPriceFiat ?? null,
     ceilingPriceFiat: body.ceilingPriceFiat ?? null,

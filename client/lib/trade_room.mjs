@@ -504,6 +504,10 @@ export class TradeRoomCeremony {
     }
     const expectedFee = (localInputTotal * BigInt(tipBps)) / 10_000n;
     if (BigInt(proposal.tip || "0") !== expectedFee) throw new Error("TX_PROPOSAL_FEE_AMOUNT_MISMATCH");
+    const feeCheck = await this.signer("TX_NECESSARY_FEE", { txHex: proposal.txHex });
+    if (!feeCheck || BigInt(feeCheck.minerFee || "0") !== BigInt(proposal.minerFee || "0")) {
+      throw new Error("TX_PROPOSAL_MINER_FEE_MISMATCH");
+    }
     if (typeof this.onPayoutReview === "function") {
       await this.onPayoutReview({
         tradeId: this.tradeId,
@@ -516,7 +520,7 @@ export class TradeRoomCeremony {
         feeRoutingLabel: this.feeRouting === "ARBITER" ? "Arbiter" : "Protocol",
         feeDestinationKind: this.feeRouting === "ARBITER" ? "Arbiter 100 bps dispute fee" : "Protocol 100 bps fee",
         principal: proposal.principal,
-        minerFee: proposal.minerFee,
+        minerFee: feeCheck.minerFee,
         txLockDigestHex: proposal.txLockDigestHex
       });
     }
@@ -555,7 +559,7 @@ export class TradeRoomCeremony {
       coalition,
       txidHex: done.txidHex,
       txHex: done.txHex,
-      minerFee: proposal.minerFee,
+      minerFee: feeCheck.minerFee,
       principal: proposal.principal,
       tip: proposal.tip,
       txKeys: proposal.txKeys,
@@ -654,6 +658,10 @@ export class TradeRoomCeremony {
     if (BigInt(proposal.inputTotal || "0") !== localInputTotal) throw new Error("ESCROW_INPUT_TOTAL_MISMATCH");
     const expectedFee = fBps === 0 ? 0n : (fBase * BigInt(fBps)) / 10_000n;
     if (BigInt(proposal.feeAmount || "0") !== expectedFee) throw new Error("ESCROW_FEE_AMOUNT_MISMATCH");
+    const feeCheck = await this.signer("TX_NECESSARY_FEE", { txHex: proposal.txHex });
+    if (!feeCheck || BigInt(feeCheck.minerFee || "0") !== BigInt(proposal.minerFee || "0")) {
+      throw new Error("ESCROW_PROPOSAL_MINER_FEE_MISMATCH");
+    }
 
     if (typeof this.onPayoutReview === "function") {
       await this.onPayoutReview({
@@ -669,7 +677,7 @@ export class TradeRoomCeremony {
         feeRouting: fBps === 0 ? "REFUND" : "PROTOCOL",
         principal: fBase > 0n ? fBase.toString() : proposal.inputTotal,
         inputTotal: proposal.inputTotal,
-        minerFee: proposal.minerFee,
+        minerFee: feeCheck.minerFee,
         txLockDigestHex: proposal.txLockDigestHex
       });
     }
@@ -711,7 +719,7 @@ export class TradeRoomCeremony {
       coalition,
       txidHex: done.txidHex,
       txHex: done.txHex,
-      minerFee: proposal.minerFee,
+      minerFee: feeCheck.minerFee,
       inputTotal: proposal.inputTotal,
       principal: fBase > 0n ? fBase.toString() : proposal.inputTotal,
       feeAmount: proposal.feeAmount,

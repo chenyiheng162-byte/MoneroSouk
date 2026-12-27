@@ -21,7 +21,7 @@ body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,san
 .entry-card{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;background:#161b22;border:1px solid #30363d;border-radius:18px;padding:10px 14px 10px 18px;transition:border-color 0.15s;}
 .entry-card:hover{border-color:#f7931a;}
 .entry-main{background:transparent;border:none;color:#f0f6fc;display:flex;justify-content:space-between;align-items:center;padding:18px 4px;font-size:19px;font-weight:700;cursor:pointer;text-align:start;width:100%;}
-.entry-arrow{color:#f7931a;font-size:20px;}
+.entry-arrow{display:none;}
 .active-trade-banner{background:#1f2937;border:1px solid #f7931a;color:#f0f6fc;border-radius:14px;padding:12px 14px;font-size:13px;font-weight:600;cursor:pointer;text-align:start;width:100%;}
 
 .info-btn{width:26px;height:26px;border-radius:50%;border:1px solid #388bfd88;background:#0d1117;color:#79c0ff;font-size:13px;font-weight:700;font-style:italic;font-family:Georgia,serif;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
@@ -139,3 +139,14 @@ body.is-apk .info-btn{width:32px;height:32px;font-size:15px;}
 .break-all{word-break:break-all;}
 bdi{unicode-bidi:isolate;}
 [dir="rtl"] .mono,[dir="rtl"] code,[dir="rtl"] input[dir="ltr"],[dir="rtl"] textarea[dir="ltr"]{direction:ltr;unicode-bidi:isolate;text-align:left;}
+.rank-hero-card{background:#0d1117;border:1px solid #30363d;border-radius:13px;padding:12px;display:flex;align-items:center;gap:12px;}
+.rank-hero-meta{display:flex;flex-direction:column;gap:4px;min-width:0;}
+.rank-hero-title{font-size:15px;font-weight:700;color:#f0f6fc;}
+.badge-strip{display:flex;flex-wrap:wrap;gap:8px;}
+.badge-earned-item{background:#0d1117;border:1px solid #30363d;border-radius:12px;padding:8px 10px;display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#e6edf3;}
+.badge-roadmap-row{background:#161b22;border:1px solid #21262d;border-radius:11px;padding:9px 10px;display:flex;align-items:center;gap:10px;font-size:12px;}
+.badge-roadmap-row.current{border-color:#f7931a;}
+.badge-roadmap-row.unlocked{border-color:#238636;}
+.badge-roadmap-meta{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;}
+.has-unread{border-color:#f7931a !important;color:#f7931a !important;}
+.unread-pill{background:#f7931a;color:#0d1117;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:700;}

@@ -1,7 +1,7 @@
 // Lazy-loaded E2E NIP-44 Trade Chat, <= 48 KB EXIF-stripped image receipts, and 3-way dispute escalation.
 import { bytesToHex, sha256, utf8Bytes } from "./ed25519.mjs";
 import { conversationKeyFromSigner, encrypt as nip44Encrypt, decrypt as nip44Decrypt } from "./nip44.mjs";
-import { signNostrEvent, verifyNostrEvent } from "./nostr_transport.mjs";
+import { NostrRelayClient, signNostrEvent, verifyNostrEvent } from "./nostr_transport.mjs";
 import { MAX_RECEIPT_IMAGE_BYTES, stripJpegMetadataBytes, hasExifOrGpsMarkers } from "./watermark.mjs";
 
 export const CHAT_MSG_FORMAT = "monerosouk-chat-msg-v1";
@@ -262,6 +262,7 @@ export class TradeChatSession {
     this.messages = [];
     this.byId = new Map();
     this.receiptCount = 0;
+    this.roleCounts = new Map();
     this.unsubscribe = null;
   }
 
@@ -294,8 +295,10 @@ export class TradeChatSession {
     if (this.role !== 1 && this.contract.buyerRoomPubHex) targets.add(this.contract.buyerRoomPubHex.toLowerCase());
     if (this.role !== 2 && this.contract.sellerRoomPubHex) targets.add(this.contract.sellerRoomPubHex.toLowerCase());
     if (this.disputed && this.role !== 3) {
-      const arb = this.arbiterRoomPubHex || String(this.contract.arbiterNostrPub || "").toLowerCase();
-      if (/^[0-9a-f]{64}$/.test(arb)) targets.add(arb);
+      const arbRoom = this.arbiterRoomPubHex ? String(this.arbiterRoomPubHex).toLowerCase() : "";
+      const arbNostr = String(this.contract.arbiterNostrPub || "").toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(arbRoom)) targets.add(arbRoom);
+      if (/^[0-9a-f]{64}$/.test(arbNostr)) targets.add(arbNostr);
     }
     targets.delete(this.localPubHex);
     return [...targets];
@@ -303,11 +306,23 @@ export class TradeChatSession {
 
   _recordVerified(verifiedMsg) {
     if (this.byId.has(verifiedMsg.msgId)) return false;
-    if (this.messages.length >= MAX_CHAT_MESSAGES) return false;
+    const role = Number(verifiedMsg.role);
+    const counts = this.roleCounts.get(role) || { text: 0, receipt: 0 };
     if (verifiedMsg.msgType === "receipt") {
-      if (this.receiptCount >= MAX_CHAT_RECEIPTS) return false;
+      if (counts.receipt >= 8) return false;
+      counts.receipt += 1;
       this.receiptCount += 1;
+    } else {
+      if (counts.text >= 80) {
+        const idx = this.messages.findIndex((m) => Number(m.role) === role && m.msgType !== "receipt");
+        if (idx < 0) return false;
+        const [old] = this.messages.splice(idx, 1);
+        this.byId.delete(old.msgId);
+        counts.text -= 1;
+      }
+      counts.text += 1;
     }
+    this.roleCounts.set(role, counts);
     if (verifiedMsg.msgType === "escalate") {
       this.disputed = true;
     }
@@ -446,5 +461,185 @@ export class TradeChatSession {
         this._recordVerified(message);
       } catch (_) {}
     }
+  }
+}
+
+export class MultiRoomTradeWatcher {
+  constructor({
+    signer,
+    decryptInbox = null,
+    onProposalEvent = null,
+    onChatMessage = null,
+    onRoomPacket = null,
+    WebSocketImpl = globalThis.WebSocket
+  }) {
+    if (typeof signer !== "function") throw new Error("WATCHER_SIGNER_REQUIRED");
+    this.signer = signer;
+    this.decryptInbox = decryptInbox;
+    this.onProposalEvent = onProposalEvent;
+    this.onChatMessage = onChatMessage;
+    this.onRoomPacket = onRoomPacket;
+    this.WebSocketImpl = WebSocketImpl;
+    this.relayKey = "";
+    this.client = null;
+    this.inboxSub = null;
+    this.inboxPub = "";
+    this.roomSubs = new Map();
+  }
+
+  ensureTransport(relays = []) {
+    const clean = [...new Set((relays || []).map((r) => String(r || "").trim()).filter(Boolean))].slice(0, 5);
+    if (!clean.length || typeof this.WebSocketImpl !== "function") {
+      this.close();
+      return null;
+    }
+    const key = clean.join("|");
+    if (this.client && this.relayKey === key) return this.client;
+    this.close();
+    this.relayKey = key;
+    this.client = new NostrRelayClient({ relays: clean, WebSocketImpl: this.WebSocketImpl });
+    return this.client;
+  }
+
+  async sync({ relays = [], identityPubHex = "", trades = new Map() } = {}) {
+    const client = this.ensureTransport(relays);
+    if (!client) return;
+
+    const idPub = String(identityPubHex || "").toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(idPub) && typeof this.decryptInbox === "function") {
+      if (this.inboxPub !== idPub || !this.inboxSub) {
+        if (this.inboxSub) { try { this.inboxSub(); } catch (_) {} }
+        this.inboxPub = idPub;
+        const since = Math.floor(Date.now() / 1000) - 86400;
+        this.inboxSub = client.subscribe(
+          idPub,
+          (ev) => this._handleInboxEvent(ev),
+          {
+            filter: { kinds: [1059], "#p": [idPub], since, limit: 40 },
+            subId: `inbox-${idPub.slice(0, 10)}`,
+            verifyEvent: (ev) => verifyNostrEvent(ev, this.signer)
+          }
+        );
+      }
+    }
+
+    const activeTradeIds = new Set();
+    const list = trades instanceof Map ? [...trades.values()] : (Array.isArray(trades) ? trades : []);
+    for (const rec of list) {
+      if (!rec || !rec.tradeId || !rec.localRoomSeedHex) continue;
+      if (rec.state === "RELEASED_2_OF_3" || rec.state === "REFUNDED_0_FEE" || rec.state === "DECLINED_BY_MAKER") {
+        continue;
+      }
+      if (!rec.localRoomPubHex || !/^[0-9a-f]{64}$/i.test(rec.localRoomPubHex)) {
+        try {
+          rec.localRoomPubHex = String((await this.signer("SECP_XONLY_PUB", { skHex: rec.localRoomSeedHex })).pubHex).toLowerCase();
+        } catch (_) { continue; }
+      }
+      const roomPub = rec.localRoomPubHex.toLowerCase();
+      activeTradeIds.add(rec.tradeId);
+      const existing = this.roomSubs.get(rec.tradeId);
+      if (existing && existing.roomPub === roomPub) {
+        existing.rec = rec;
+        continue;
+      }
+      if (existing) { try { existing.unsub(); } catch (_) {} }
+      const entry = { roomPub, rec, unsub: null };
+      entry.unsub = client.subscribe(
+        roomPub,
+        (ev) => this._handleRoomEvent(entry.rec, ev),
+        {
+          filter: { kinds: [1059], "#p": [roomPub], limit: 50 },
+          subId: `watch-${String(rec.tradeId).slice(-8)}-${roomPub.slice(0, 8)}`,
+          verifyEvent: (ev) => verifyNostrEvent(ev, this.signer)
+        }
+      );
+      this.roomSubs.set(rec.tradeId, entry);
+    }
+
+    for (const [tid, entry] of this.roomSubs.entries()) {
+      if (!activeTradeIds.has(tid)) {
+        try { entry.unsub(); } catch (_) {}
+        this.roomSubs.delete(tid);
+      }
+    }
+  }
+
+  async _handleInboxEvent(ev) {
+    if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    try {
+      if (!(await verifyNostrEvent(ev, this.signer))) return false;
+      const plain = await this.decryptInbox(ev.pubkey, ev.content);
+      if (!plain) return false;
+      const parsed = JSON.parse(plain);
+      if (!parsed || typeof parsed !== "object") return false;
+      if (typeof this.onProposalEvent === "function") {
+        await this.onProposalEvent(parsed, ev);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async _handleRoomEvent(rec, ev) {
+    if (!rec || !ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    try {
+      if (!(await verifyNostrEvent(ev, this.signer))) return false;
+      const ck = await conversationKeyFromSigner({
+        skHex: rec.localRoomSeedHex,
+        peerPubHex: ev.pubkey,
+        signer: this.signer
+      });
+      const plain = await nip44Decrypt(ev.content, ck);
+      const parsed = JSON.parse(plain);
+      if (!parsed || typeof parsed !== "object") return false;
+
+      if (parsed.format === CHAT_MSG_FORMAT) {
+        if (!rec.contract || !rec.contractDigestHex) return false;
+        const arbPeer = rec.ceremony?.peers?.find((p) => Number(p.role) === 3) || null;
+        const { message } = await verifyChatMessage({
+          msg: parsed,
+          contract: rec.contract,
+          contractDigestHex: rec.contractDigestHex,
+          arbiterRoomPubHex: arbPeer ? arbPeer.roomPubHex : null,
+          signer: this.signer
+        });
+        if (!Array.isArray(rec.chatMessages)) rec.chatMessages = [];
+        if (rec.chatMessages.some((m) => m.msgId === message.msgId)) return true;
+        const role = Number(message.role);
+        const roleText = rec.chatMessages.filter((m) => Number(m.role) === role && m.msgType !== "receipt").length;
+        const roleRecs = rec.chatMessages.filter((m) => Number(m.role) === role && m.msgType === "receipt").length;
+        if (message.msgType === "receipt" && roleRecs >= 8) return false;
+        if (message.msgType !== "receipt" && roleText >= 80) {
+          const idx = rec.chatMessages.findIndex((m) => Number(m.role) === role && m.msgType !== "receipt");
+          if (idx >= 0) rec.chatMessages.splice(idx, 1);
+        }
+        rec.chatMessages.push(message);
+        rec.chatMessages.sort((a, b) => a.createdAt - b.createdAt || a.msgId.localeCompare(b.msgId));
+        if (message.msgType === "escalate") rec.disputed = true;
+        if (typeof this.onChatMessage === "function") {
+          await this.onChatMessage(rec, message);
+        }
+        return true;
+      }
+
+      if (typeof this.onRoomPacket === "function") {
+        await this.onRoomPacket(rec, parsed, ev);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  close() {
+    if (this.inboxSub) { try { this.inboxSub(); } catch (_) {} this.inboxSub = null; }
+    this.inboxPub = "";
+    for (const entry of this.roomSubs.values()) {
+      try { entry.unsub(); } catch (_) {}
+    }
+    this.roomSubs.clear();
+    if (this.client) { try { this.client.close(); } catch (_) {} this.client = null; }
+    this.relayKey = "";
   }
 }

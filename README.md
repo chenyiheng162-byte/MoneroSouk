@@ -10,7 +10,7 @@
 
 ---
 
-> **MAINNET BETA (`v0.3.0-beta.1`):** MoneroSouk is early open-source software under active development and has not received an independent security audit. Trades are capped at **1 XMR** during beta. Use small amounts at your own risk and verify GPG signatures ([`VERIFYING.md`](VERIFYING.md)) before running any binary or local bundle.
+> **MAINNET BETA (`v0.3.0-beta.2`):** MoneroSouk is early open-source software under active development and has not received an independent security audit. Trade limits follow the 13-rank ladder from 0.20 XMR starter to Sultan unlimited. Use small amounts at your own risk and verify GPG signatures ([`VERIFYING.md`](VERIFYING.md)) before running any binary or local bundle.
 
 ### Overview
 
@@ -32,7 +32,9 @@ Every trade generates a dedicated **2-of-3 FROST DKG and threshold CLSAG RingCT*
 
 Both sides lock refundable security deposits (`15%` to `30%`, with seller funding principal plus deposit in a single transfer). Makers pay `0%` fees, and takers pay a flat `1.00%` service fee on the trade principal plus the Monero network mining fee upon settlement (routed to the arbiter on disputed cases, and `0%` protocol fee on pre-fiat mutual refunds). Makers block zero-deposit newcomers by default unless they opt into small `<= 0.15 XMR` starter trades.
 
-To reduce bank chargeback and triangle-fraud risk, new accounts follow a staged trade ramp (up to 0 XMR on trade one, followed by a 7-day account aging wait before unlocking the full `1 XMR` beta cap). Reversible bank and fintech rails (SEPA, SEPA Instant, Wise, Revolut, ACH, and domestic bank transfers) require saving and aging the legal or business account holder name via salted SHA-256 commitments (`0` plaintext bytes published to relays) and enforce two separate timers: an arrival timer (`5` days on standard bank rails, `1` hour on SEPA Instant) followed by a `4`-day post-receipt hold window before non-release disputes unlock.
+> **Fee migration note:** pre-`v0.3.0` receipts anchored to the old `50 bps` protocol fee now fail closed under the `100 bps` gate. Regenerate or use current receipts; old 50 bps proofs are not accepted.
+
+To reduce bank chargeback and triangle-fraud risk, new accounts start at a 0.20 XMR first-trade limit and unlock higher limits through the 13-rank trade-limit ladder (up to Sultan unlimited). Reversible bank and fintech rails (SEPA, SEPA Instant, Wise, Revolut, ACH, and domestic bank transfers) require saving and aging the legal or business account holder name via salted SHA-256 commitments (`0` plaintext bytes published to relays) and enforce two separate timers: an arrival timer (`5` days on standard bank rails, `1` hour on SEPA Instant) followed by a `4`-day post-receipt hold window before non-release disputes unlock.
 
 Orders, gift-wrapped trade room envelopes (`kind 1059`), pairwise NIP-44 v2 encrypted chat, and EXIF/GPS-stripped watermarked JPEG receipts (`<= 48 KB`) travel across user-swappable Nostr relays. Counterparty ratings (`1` to `5` stars) and optional `200`-character endorsements require dual-signed trade contracts anchored to confirmed on-chain protocol fee outputs, blocking wash-trading and self-reviews. On-chain decoy selection runs single-shot sorted `get_outs` matching `monerostar/monero-decoy-vectors` 8/8 with disjoint lookup and broadcast node sets, plus custom clearnet or `.onion` Monero node support in Advanced Settings.
 

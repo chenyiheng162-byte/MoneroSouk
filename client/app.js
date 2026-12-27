@@ -3,17 +3,20 @@ import {
   computeDualDepositEscrow,
   PROTOCOL_FEE_BPS_NUM,
   PROTOCOL_FEE_ADDRESS,
-  MAX_BETA_TRADE_XMR,
   TIER0_MAX_PICONERO,
   MIN_DEPOSIT_BPS,
-  enforceBetaTradeCap,
   computeCurrencyJitter,
   evaluateDelayedPrivacyNudges,
   normalizeCustomRailName,
   formatMarginSentence,
   isWholeRoundFiatAmount,
   validateTradeXmrInput,
-  evaluateBisqTradeLimit,
+  evaluateTradeLimit,
+  evaluateTwoPartyTradeLimit,
+  rankForTrader,
+  rankProgressForTrader,
+  MAX_PROTOCOL_TRADE_XMR,
+  TRADE_RANKS,
   getRailTimingPolicy,
   activateTwoStagePaymentWindow,
   flagPrePaymentNameMismatch,
@@ -27,6 +30,7 @@ import {
 } from "./lib/protocol.mjs";
 import {
   buildGlobalOrderBookFilter,
+  buildTradeReceiptFilter,
   fetchOffersOnceLowData,
   mergeVerifiedOfferBook,
   deriveTwoKeyIdentitySplit,
@@ -58,18 +62,31 @@ import { watermarkAndCompressReceiptImage } from "./lib/watermark.mjs";
 import { bytesToHex } from "./lib/ed25519.mjs";
 import { ensureSignerAbi } from "./lib/wasm_signer_runtime.mjs";
 import { applyDocumentDirection } from "./lib/rtl.mjs";
+import {
+  renderRankBadgeSvg,
+  evaluateTraderAchievements,
+  svgToDataUri
+} from "./lib/badges.mjs";
 
+let swReloading = false;
+let swUpdateReady = false;
+let swWaitingWorker = null;
+function swTradeBusy() {
+  return Boolean(activeTrade) || (typeof openTrades !== "undefined" && openTrades.size > 0) || (pendingWorker && pendingWorker.size > 0);
+}
 try {
   if ("serviceWorker" in navigator) {
-    let swReloading = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (swReloading) return;
+      if (swTradeBusy()) { swUpdateReady = true; return; }
       swReloading = true;
       location.reload();
     });
     navigator.serviceWorker.register("./sw.js").then((reg) => {
       const activateWaiting = (w) => {
-        try { if (w) w.postMessage("SKIP_WAITING"); } catch (_) {}
+        if (!w) return;
+        if (swTradeBusy()) { swUpdateReady = true; swWaitingWorker = w; return; }
+        try { w.postMessage("SKIP_WAITING"); } catch (_) {}
       };
       if (reg.waiting) activateWaiting(reg.waiting);
       reg.addEventListener("updatefound", () => {
@@ -102,6 +119,9 @@ let relayConnected = false;
 let cachedOffers = [];
 let cachedReceipts = [];
 const peerRepCache = new Map();
+const confirmedFeeProofCache = new Map();
+let repRefreshInFlight = false;
+let activePeerModalPubHex = null;
 
 // Flow B Multi-Select Filter State
 let browseSide = "MAKER_SELLS_XMR"; // Viewer perspective: Buy Monero = maker sells XMR
@@ -126,12 +146,16 @@ const openTrades = new Map();
 let activeTrade = null;
 let selectedRatingStars = 5;
 
-// Encrypted Trade Chat State
+// Encrypted Trade Chat & Multi-Room Watcher State
 let tradeChatMod = null;
+let arbiterDeskMod = null;
+let backgroundWatcher = null;
 let activeChatSession = null;
 let activeChatTransport = null;
 let stagedReceipt = null;
 const receiptBlobUrls = new Map();
+const seenProposalTradeIds = new Set();
+const proposalSenderCounts = new Map();
 
 const memStore = new Map();
 function lsGet(k, d = "") {
@@ -145,9 +169,85 @@ function lsSet(k, v) {
 let settledTradesCount = Number(lsGet("xmr_settled_count") || 0);
 let firstTradeSettledAt = Number(lsGet("xmr_first_settled_at") || 0) || null;
 
+(function captureReferralFromHash() {
+  try {
+    const m = /(?:^|[#&?])ref=([0-9a-f]{64})(?:$|&)/i.exec(location.hash || "");
+    if (m && !lsGet("xmr_referred_by")) {
+      lsSet("xmr_referred_by", m[1].toLowerCase());
+    }
+  } catch (_) {}
+})();
+
+function localStatsKey(prefix) {
+  const suffix = nostrIdentityPubHex ? nostrIdentityPubHex.slice(0, 16).toLowerCase() : "anon";
+  return `${prefix}_${suffix}`;
+}
+function loadLocalTradeHistory() {
+  try {
+    const arr = JSON.parse(lsGet(localStatsKey("xmr_trade_hist_v1"), "[]"));
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) { return []; }
+}
+function saveLocalTradeHistory(list) {
+  lsSet(localStatsKey("xmr_trade_hist_v1"), JSON.stringify(list.slice(-500)));
+}
+function loadPersistedBadgeUnlocks() {
+  try {
+    const obj = JSON.parse(lsGet(localStatsKey("xmr_ach_unlocks_v1"), "{}"));
+    return obj && typeof obj === "object" ? obj : {};
+  } catch (_) { return {}; }
+}
+function savePersistedBadgeUnlocks(mapObj) {
+  lsSet(localStatsKey("xmr_ach_unlocks_v1"), JSON.stringify(mapObj || {}));
+}
+function isCurrentTransportOnion() {
+  if (isOnionHost) return true;
+  const nodes = [...parseNodeList($("adv-node-a")?.value || ""), ...parseNodeList($("adv-node-b")?.value || "")];
+  if (nodes.some((u) => u.toLowerCase().includes(".onion"))) return true;
+  const rls = ($("adv-relays")?.value || "").split(/\s+/).filter(Boolean);
+  return rls.some((u) => u.toLowerCase().includes(".onion")) && $("adv-net")?.value === "tor_vpn";
+}
+function formatRankCapText(maxXmr) {
+  return Number(maxXmr) >= MAX_PROTOCOL_TRADE_XMR
+    ? tr("prof_rank_unlimited", "Unlimited")
+    : `${maxXmr} XMR`;
+}
+function offerXmrBounds(offer) {
+  const spot = spotRateFor(offer.currency);
+  const effRate = spot * (1 + Number(offer.marginBps || 0) / 10000);
+  const minXmr = offer.minXmr != null && Number(offer.minXmr) > 0
+    ? Number(offer.minXmr)
+    : (offer.amountMin != null && effRate > 0 ? Number((Number(offer.amountMin) / effRate).toFixed(6)) : 0.001);
+  const maxXmr = offer.maxXmr != null && Number(offer.maxXmr) > 0
+    ? Number(offer.maxXmr)
+    : (offer.amountMax != null && effRate > 0 ? Number((Number(offer.amountMax) / effRate).toFixed(6)) : MAX_PROTOCOL_TRADE_XMR);
+  return { minXmr, maxXmr, effRate };
+}
+function twoPartyLimitForOffer(offer, candidateXmr = 0.001) {
+  const { maxXmr: offerMaxXmr } = offerXmrBounds(offer);
+  const isSelfMaker = Boolean(nostrIdentityPubHex && offer.pubkey === nostrIdentityPubHex);
+  const makerRep = isSelfMaker
+    ? { settledTrades: settledTradesCount, firstSeenAt: firstTradeSettledAt, ageDays: null }
+    : (peerRepCache.get(String(offer.pubkey || "").toLowerCase()) || { settledTrades: 0, firstSeenAt: null, ageDays: 0 });
+  return evaluateTwoPartyTradeLimit({
+    amountXmr: candidateXmr,
+    offerMaxXmr,
+    makerTrades: makerRep.settledTrades || 0,
+    makerFirstTradeAtUnix: makerRep.firstSeenAt || null,
+    makerAgeDays: makerRep.ageDays ?? null,
+    takerTrades: settledTradesCount,
+    takerFirstTradeAtUnix: firstTradeSettledAt
+  });
+}
+
 const isOnionHost = location.hostname.endsWith(".onion");
 const isAndroidApk = location.hostname === "appassets.androidplatform.net" || typeof globalThis.MoneroSoukAndroid === "object";
 if (isAndroidApk) document.body.classList.add("is-apk");
+const quitAppBtn = document.getElementById("btn-quit-app");
+if (quitAppBtn && isAndroidApk) {
+  quitAppBtn.classList.remove("hidden");
+  quitAppBtn.onclick = () => { try { globalThis.MoneroSoukAndroid?.quitApp?.(); } catch (_) {} };
+}
 
 const BLOCKED_DONATION_ADDRESS = "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A";
 const PINNED_ARBITER = Object.freeze({
@@ -334,27 +434,121 @@ function saveMyPostedOffers(list) {
   updateNavBadges();
 }
 
+function playAlertChime() {
+  if (lsGet("xmr_sound_alerts", "1") === "0") return;
+  try {
+    const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    for (const [freq, offset] of [[587.33, 0], [880, 0.09]]) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + offset);
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.24);
+    }
+    setTimeout(() => { try { ctx.close(); } catch (_) {} }, 400);
+  } catch (_) {}
+}
+
+function notifyUserTradeEvent(title, body, tradeId = "") {
+  playAlertChime();
+  const safeTitle = String(title || "MoneroSouk").slice(0, 64);
+  const safeBody = String(body || "Encrypted trade update").slice(0, 120);
+  if (isAndroidApk && typeof globalThis.MoneroSoukAndroid?.notifyTradeEvent === "function") {
+    const inFg = typeof globalThis.MoneroSoukAndroid.isAppInForeground === "function"
+      ? globalThis.MoneroSoukAndroid.isAppInForeground()
+      : !document.hidden;
+    if (!inFg) {
+      try { globalThis.MoneroSoukAndroid.notifyTradeEvent(safeTitle, safeBody, String(tradeId || "")); } catch (_) {}
+      return;
+    }
+  }
+  if (typeof globalThis.Notification === "function" && document.hidden && Notification.permission === "granted") {
+    try {
+      const n = new Notification(safeTitle, { body: safeBody, tag: `msouk-${tradeId || "trade"}` });
+      n.onclick = () => {
+        try { window.focus(); } catch (_) {}
+        if (tradeId && typeof window.__msoukOpenTrade === "function") window.__msoukOpenTrade(tradeId);
+      };
+    } catch (_) {}
+  }
+}
+
+function refreshAndroidBatteryPrompt() {
+  const wrap = $("wrap-apk-battery");
+  if (!wrap || !isAndroidApk || typeof globalThis.MoneroSoukAndroid?.isBackgroundUnrestricted !== "function") return;
+  const unrestricted = Boolean(globalThis.MoneroSoukAndroid.isBackgroundUnrestricted());
+  const hasLiveWork = openTrades.size > 0 || loadMyPostedOffers().some((o) => !o.paused);
+  wrap.classList.toggle("hidden", unrestricted && !hasLiveWork);
+  if ($("out-battery-status")) {
+    $("out-battery-status").textContent = unrestricted ? tr("notif_battery_ok", "Background connection unrestricted") : "";
+  }
+}
+
+function syncAndroidTradeGuard(activeTradesCount, activeOffersCount) {
+  if (!isAndroidApk || typeof globalThis.MoneroSoukAndroid?.setTradeGuardActive !== "function") return;
+  const active = activeTradesCount > 0 || activeOffersCount > 0;
+  try {
+    globalThis.MoneroSoukAndroid.setTradeGuardActive(active, activeTradesCount, activeOffersCount);
+  } catch (_) {}
+  refreshAndroidBatteryPrompt();
+}
+
+function updateChatButtonBadge(rec = activeTrade) {
+  const btn = $("btn-toggle-chat");
+  if (!btn) return;
+  const unread = Number(rec?.unreadCount || 0);
+  const base = tr("room_chat_btn", "Encrypted Chat");
+  btn.textContent = unread > 0 ? `${base} (${unread})` : base;
+  btn.classList.toggle("has-unread", unread > 0);
+}
+
 function updateNavBadges() {
   const tCount = openTrades.size;
   const oCount = loadMyPostedOffers().filter((o) => !o.paused).length;
+  let totalUnread = 0;
+  for (const t of openTrades.values()) {
+    totalUnread += Number(t.unreadCount || 0) + (t.awaitingMakerAccept ? 1 : 0);
+  }
   if ($("badge-trades-count")) {
-    $("badge-trades-count").textContent = String(tCount);
+    $("badge-trades-count").textContent = totalUnread > 0 ? `${tCount} · ${totalUnread}` : String(tCount);
     $("badge-trades-count").classList.toggle("hidden", tCount === 0);
   }
   if ($("badge-offers-count")) {
     $("badge-offers-count").textContent = String(oCount);
     $("badge-offers-count").classList.toggle("hidden", oCount === 0);
   }
+  document.title = totalUnread > 0 ? `(${totalUnread}) MoneroSouk` : "MoneroSouk";
+  updateChatButtonBadge(activeTrade);
   const banner = $("home-active-banner");
   if (banner) {
     if (tCount > 0) {
-      banner.textContent = `${tr("home_active_trades", "Open trades in progress")}: ${tCount}`;
+      const extra = totalUnread > 0 ? ` (${totalUnread})` : "";
+      banner.textContent = `${tr("home_active_trades", "Open trades in progress")}: ${tCount}${extra}`;
       banner.classList.remove("hidden");
     } else {
       banner.classList.add("hidden");
     }
   }
+  syncAndroidTradeGuard(tCount, oCount);
 }
+
+window.__msoukOpenTrade = (tradeId) => {
+  const hit = openTrades.get(String(tradeId || ""));
+  if (!hit) return false;
+  activeTrade = hit;
+  renderRoom(hit);
+  showView("view-room");
+  return true;
+};
 
 const ALL_VIEWS = [
   "view-home", "view-see-offers", "view-take-wizard", "view-create-offer",
@@ -370,6 +564,37 @@ function showView(viewId) {
   $("nav-trades")?.classList.toggle("active", ["view-my-trades", "view-room"].includes(viewId));
   $("nav-offers")?.classList.toggle("active", viewId === "view-my-offers");
 }
+
+window.__msoukBack = () => {
+  if ($("info-popover") && !$("info-popover").classList.contains("hidden")) {
+    $("info-popover").classList.add("hidden");
+    return true;
+  }
+  const visible = ALL_VIEWS.find((id) => $(id) && !$(id).classList.contains("hidden"));
+  if (!visible || visible === "view-home") return false;
+  if (visible === "view-take-wizard") {
+    if (takeStep > 1) showTakeStep(takeStep - 1);
+    else showView("view-see-offers");
+    return true;
+  }
+  if (visible === "view-create-offer") {
+    if (makeStep > 1) showMakeStep(makeStep - 1);
+    else showView("view-home");
+    return true;
+  }
+  if (visible === "view-room") {
+    if ($("room-chat-panel") && !$("room-chat-panel").classList.contains("hidden")) {
+      $("room-chat-panel").classList.add("hidden");
+      return true;
+    }
+    renderMyTradesList();
+    showView("view-my-trades");
+    return true;
+  }
+  if (visible === "view-peer-profile") { showView("view-see-offers"); return true; }
+  showView("view-home");
+  return true;
+};
 
 // Accessible (i) info popover binding
 document.addEventListener("click", (ev) => {
@@ -406,6 +631,9 @@ async function loadNostrIdentity() {
     $("out-identity").textContent = r.pubHex;
     renderAvatarInto($("top-avatar"), r.pubHex, 24);
     renderAvatarInto($("prof-avatar"), r.pubHex, 64);
+    if (lsGet("xmr_referred_by") === String(r.pubHex).toLowerCase()) {
+      lsSet("xmr_referred_by", "");
+    }
   } else {
     $("top-nym-text").textContent = tr("status_offline", "Offline");
     $("out-nym").textContent = tr("status_offline", "Offline");
@@ -413,11 +641,19 @@ async function loadNostrIdentity() {
   }
 }
 
-async function loadLocale(lang) {
+const ALLOWED_LANGS = new Set([
+  "en","es","pt","id","th","sw","zh","hi","ar","fr","bn","ur","ru",
+  "de","ja","pcm","vi","tl","mr","te","ta","pa","tr","fa","ha","ko"
+]);
+async function loadLocale(rawLang) {
+  const lang = ALLOWED_LANGS.has(String(rawLang || "").toLowerCase()) ? String(rawLang).toLowerCase() : "en";
   currentLang = lang;
+  lsSet("xmr_lang", lang);
   const res = await fetch(`./i18n/${lang}.json`);
   strings = await res.json();
   applyDocumentDirection(document, lang);
+  const sel = $("sel-lang");
+  if (sel && sel.value !== lang) sel.value = lang;
   for (const el of document.querySelectorAll("[data-i18n]")) {
     const k = el.getAttribute("data-i18n");
     if (strings[k]) el.textContent = strings[k];
@@ -619,7 +855,12 @@ function checkViewerEligibility(offer) {
       reasons.push(tr("req_aged_acct", "Account {days}d+").replace("{days}", String(minAge)));
     }
   }
-  return { eligible: reasons.length === 0, reasons };
+  const { minXmr } = offerXmrBounds(offer);
+  const tp = twoPartyLimitForOffer(offer, minXmr);
+  if (minXmr > tp.maxAllowedXmr + 1e-9) {
+    reasons.push(`Max ${tp.maxAllowedXmr} XMR`);
+  }
+  return { eligible: reasons.length === 0, reasons, twoPartyMaxXmr: tp.maxAllowedXmr };
 }
 
 function localizedMarginText(marginBps) {
@@ -655,6 +896,7 @@ function renderOfferBook() {
   }
 
   for (const offer of filtered) {
+    try {
     const elig = checkViewerEligibility(offer);
     const card = document.createElement("div");
     card.className = `offer-card${elig.eligible ? "" : " disabled"}`;
@@ -676,7 +918,7 @@ function renderOfferBook() {
       openPeerProfileModal(offer.pubkey, peerName);
     };
 
-    const rep = peerRepCache.get(offer.pubkey) || { settledTrades: 0, ageDays: 0, averageStars: null, fastSettler: false, medianReplySec: null };
+    const rep = peerRepCache.get(String(offer.pubkey || "").toLowerCase()) || { settledTrades: 0, ageDays: 0, averageStars: null, fastSettler: false, medianReplySec: null };
     const statsSpan = document.createElement("span");
     statsSpan.className = "sub";
     const starPart = rep.averageStars != null ? ` · ★ ${rep.averageStars}` : "";
@@ -741,6 +983,9 @@ function renderOfferBook() {
       card.onclick = () => startTakeWizard(offer);
     }
     list.appendChild(card);
+    } catch (_) {
+      continue;
+    }
   }
 }
 
@@ -755,6 +1000,7 @@ async function refreshGlobalOrderBook() {
     updateConnectivityBadge("online");
     renderFilterDrawers();
     renderOfferBook();
+    void refreshPeerReputations();
   } catch (_) {
     relayConnected = false;
     updateConnectivityBadge("offline");
@@ -763,9 +1009,157 @@ async function refreshGlobalOrderBook() {
   }
 }
 
-function openPeerProfileModal(pubHex, displayName) {
-  $("peer-prof-name").textContent = displayName || formatAnonNym(pubHex || "").humanName;
-  const rep = peerRepCache.get(pubHex) || { settledTrades: 0, ageDays: 0, averageStars: null, medianReplySec: null, testimonials: [] };
+async function refreshPeerReputations(extraPubkeys = []) {
+  if (repRefreshInFlight) return;
+  const relays = relayList();
+  const lookupNodes = parseNodeList($("adv-node-a")?.value || "");
+  const targets = new Set();
+  if (nostrIdentityPubHex && /^[0-9a-f]{64}$/i.test(nostrIdentityPubHex)) {
+    targets.add(nostrIdentityPubHex.toLowerCase());
+  }
+  for (const o of cachedOffers) {
+    if (o?.pubkey && /^[0-9a-f]{64}$/i.test(o.pubkey)) targets.add(o.pubkey.toLowerCase());
+  }
+  for (const t of openTrades.values()) {
+    if (t?.counterpartyPubHex && /^[0-9a-f]{64}$/i.test(t.counterpartyPubHex)) {
+      targets.add(t.counterpartyPubHex.toLowerCase());
+    }
+  }
+  for (const p of extraPubkeys || []) {
+    if (p && /^[0-9a-f]{64}$/i.test(String(p))) targets.add(String(p).toLowerCase());
+  }
+  if (!targets.size || !relays.length) return;
+  repRefreshInFlight = true;
+  try {
+    const filter = buildTradeReceiptFilter({ pubkeys: [...targets], limit: 120 });
+    const fresh = await fetchOffersOnceLowData({ relays, filter, verifyEvent: verifyNostrEvent });
+    const byId = new Map();
+    for (const ev of [...cachedReceipts, ...fresh]) {
+      if (ev && typeof ev.id === "string" && /^[0-9a-f]{64}$/i.test(ev.id)) {
+        byId.set(ev.id.toLowerCase(), ev);
+      }
+    }
+    cachedReceipts = [...byId.values()]
+      .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
+      .slice(0, 250);
+    if (!cachedReceipts.length) return;
+    if (!makerDeskMod) makerDeskMod = await import("./lib/maker_desk.mjs");
+    const { reputations } = await makerDeskMod.refreshVerifiedReputationMap({
+      pubkeys: [...targets],
+      receiptEvents: cachedReceipts,
+      lookupNodes,
+      proofCache: confirmedFeeProofCache,
+      verifyEvent: verifyNostrEvent,
+      signer: ceremonySigner
+    });
+    for (const [pub, rep] of reputations.entries()) {
+      peerRepCache.set(pub, rep);
+    }
+    if (nostrIdentityPubHex) {
+      const myRep = peerRepCache.get(nostrIdentityPubHex.toLowerCase());
+      if (myRep) {
+        if (myRep.settledTrades > settledTradesCount) {
+          settledTradesCount = myRep.settledTrades;
+          lsSet("xmr_settled_count", String(settledTradesCount));
+        }
+        if (myRep.firstSeenAt && (!firstTradeSettledAt || myRep.firstSeenAt < firstTradeSettledAt)) {
+          firstTradeSettledAt = myRep.firstSeenAt;
+          lsSet("xmr_first_settled_at", String(firstTradeSettledAt));
+        }
+      }
+    }
+    if (!$("view-see-offers")?.classList.contains("hidden")) renderOfferBook();
+    if (!$("view-profile")?.classList.contains("hidden")) renderMyProfileContents();
+    if (!$("view-peer-profile")?.classList.contains("hidden") && activePeerModalPubHex) {
+      renderPeerProfileContents(activePeerModalPubHex);
+    }
+  } catch (_) {
+  } finally {
+    repRefreshInFlight = false;
+  }
+}
+
+function renderRankHeroInto(container, prog) {
+  if (!container) return;
+  container.textContent = "";
+  if (prog.rank.levels > 0) {
+    const svg = renderRankBadgeSvg(prog.rank.key, prog.sublevel, 52);
+    if (svg) {
+      const img = document.createElement("img");
+      img.width = 52;
+      img.height = 52;
+      img.alt = `${prog.rank.name} ${prog.roman}`;
+      img.src = svgToDataUri(svg);
+      container.appendChild(img);
+    }
+  }
+  const meta = document.createElement("div");
+  meta.className = "rank-hero-meta";
+  const title = document.createElement("div");
+  title.className = "rank-hero-title";
+  const rankTitle = prog.rank.levels > 0 ? `${prog.rank.name} ${prog.roman}` : prog.rank.name;
+  title.appendChild(bdiNode(`${rankTitle} · ${tr("prof_rank_cap", "Max per trade")}: ${formatRankCapText(prog.rank.maxXmr)}`));
+  const sub = document.createElement("span");
+  sub.className = "sub";
+  if (prog.nextRank) {
+    sub.appendChild(bdiNode(`${tr("prof_rank_next", "Next rank")}: ${prog.nextRank.name} (${formatRankCapText(prog.nextRank.maxXmr)}) · ${prog.completedTrades}/${prog.nextRank.trades} ${tr("prof_trades", "Trades")} · ${prog.activeDays}/${prog.nextRank.days}d`));
+  } else {
+    sub.appendChild(bdiNode(`${prog.rank.name} ${prog.roman} · ${formatRankCapText(prog.rank.maxXmr)}`));
+  }
+  meta.append(title, sub);
+  container.appendChild(meta);
+}
+
+function renderEarnedBadgesInto(container, earned, showEmpty = true) {
+  if (!container) return;
+  container.textContent = "";
+  if (!earned.length) {
+    if (showEmpty) {
+      const p = document.createElement("p");
+      p.className = "sub";
+      p.textContent = tr("prof_no_badges", "Complete your first verified trade to begin unlocking badges.");
+      container.appendChild(p);
+    }
+    return;
+  }
+  for (const b of earned) {
+    const pill = document.createElement("div");
+    pill.className = "badge-earned-item";
+    pill.title = b.description;
+    const img = document.createElement("img");
+    img.width = 32;
+    img.height = 32;
+    img.alt = b.name;
+    img.src = svgToDataUri(b.svg);
+    const lbl = document.createElement("strong");
+    lbl.appendChild(bdiNode(b.name));
+    pill.append(img, lbl);
+    container.appendChild(pill);
+  }
+}
+
+function renderPeerProfileContents(pubHex, displayName = null) {
+  const cleanPub = String(pubHex || "").toLowerCase();
+  if (displayName || !$("peer-prof-name").textContent) {
+    $("peer-prof-name").textContent = displayName || formatAnonNym(cleanPub).humanName;
+  }
+  const rep = peerRepCache.get(cleanPub) || { settledTrades: 0, ageDays: 0, averageStars: null, medianReplySec: null, testimonials: [] };
+  const peerProg = rankProgressForTrader({
+    completedTrades: rep.settledTrades || 0,
+    firstTradeSettledAtUnix: rep.firstSeenAt || null,
+    ageDays: rep.ageDays || 0
+  });
+  renderRankHeroInto($("peer-prof-rank"), peerProg);
+  const peerAch = evaluateTraderAchievements({
+    selfPubkey: pubHex || "",
+    trades: rep.tradeRecords || [],
+    settledTrades: rep.settledTrades || 0,
+    disputes: rep.disputes || 0,
+    medianTurnSec: rep.medianReplySec ?? null,
+    distinctPeers: rep.distinctPeers ?? null,
+    currencies: rep.currencies || []
+  });
+  renderEarnedBadgesInto($("peer-prof-badges"), peerAch.earned, false);
   const box = $("peer-prof-stats");
   box.textContent = "";
   box.append(
@@ -795,7 +1189,13 @@ function openPeerProfileModal(pubHex, displayName) {
       tList.appendChild(c);
     }
   }
+}
+
+function openPeerProfileModal(pubHex, displayName) {
+  activePeerModalPubHex = String(pubHex || "").toLowerCase();
+  renderPeerProfileContents(activePeerModalPubHex, displayName);
   showView("view-peer-profile");
+  if (activePeerModalPubHex) void refreshPeerReputations([activePeerModalPubHex]);
 }
 
 // TAKE OFFER WIZARD (One Window at a Time)
@@ -837,11 +1237,14 @@ function startTakeWizard(offer) {
   }
   syncTakeBucketDropdown();
 
-  const spot = spotRateFor(offer.currency);
-  const effRate = spot * (1 + Number(offer.marginBps || 0) / 10000);
-  const defaultFiat = offer.amountMin ? Number(offer.amountMin) + 0.37 : 65.37;
-  $("inp-amount").value = String(Number(defaultFiat.toFixed(currencyMetaFor(offer.currency).decimals)));
-  $("inp-take-xmr").value = String(Number((defaultFiat / effRate).toFixed(6)));
+  const { effRate } = offerXmrBounds(offer);
+  const tp = twoPartyLimitForOffer(offer, 0.001);
+  $("inp-take-xmr").max = String(tp.maxAllowedXmr);
+  const maxFiatAllowed = tp.maxAllowedXmr * effRate;
+  const rawDefaultFiat = offer.amountMin ? Number(offer.amountMin) + 0.37 : Math.min(65.37, maxFiatAllowed * 0.9);
+  const clampedFiat = Math.max(0.01, Math.min(rawDefaultFiat, maxFiatAllowed > 0.5 ? maxFiatAllowed - 0.13 : maxFiatAllowed));
+  $("inp-amount").value = String(Number(clampedFiat.toFixed(currencyMetaFor(offer.currency).decimals)));
+  $("inp-take-xmr").value = String(Number(Math.min(tp.maxAllowedXmr, clampedFiat / effRate).toFixed(6)));
   $("wrap-take-tier0").classList.toggle("hidden", !(offer.allowFirstBuyZeroDeposit && settledTradesCount === 0 && offer.side === "MAKER_SELLS_XMR"));
   $("chk-tier0").checked = false;
 
@@ -989,22 +1392,19 @@ $("btn-take-next-2").onclick = () => {
       throw new Error("Choose a non-round amount (for example, add cents or odd units) to protect bank-statement privacy.");
     }
     const v = validateTradeXmrInput($("inp-take-xmr").value);
-    const usdRate = spotRateFor("USD");
-    const bisq = evaluateBisqTradeLimit({
-      amountXmr: v.xmr,
-      xmrUsdRate: usdRate,
-      settledTradesCount,
-      firstTradeSettledAtUnix: firstTradeSettledAt
-    });
-    if (!bisq.allowed) {
-      if (bisq.reason === "FIRST_TRADE_CAP_EXCEEDED") {
-        throw new Error(`First-trade limit: up to ${bisq.maxAllowedXmr} XMR (about $50-$80 USD) before your 7-day account aging completes.`);
+    const { minXmr: offerMinXmr } = offerXmrBounds(selectedOffer);
+    if (v.xmr + 1e-9 < offerMinXmr) {
+      throw new Error(`Offer minimum is ${offerMinXmr} XMR.`);
+    }
+    const tp = twoPartyLimitForOffer(selectedOffer, v.xmr);
+    if (!tp.allowed) {
+      if (tp.limitingParty === "TAKER_RANK") {
+        throw new Error(`Your ${tp.takerRank.name} rank cap is ${tp.takerCapXmr} XMR per trade (effective trade limit: ${tp.maxAllowedXmr} XMR).`);
       }
-      if (bisq.reason === "SEVEN_DAY_AGING_ACTIVE") {
-        const daysLeft = Math.ceil((bisq.remainingWaitSec || 0) / 86400);
-        throw new Error(`Account aging in progress (${daysLeft}d remaining before full 1 XMR limit). Max now: ${bisq.maxAllowedXmr} XMR.`);
+      if (tp.limitingParty === "MAKER_RANK") {
+        throw new Error(`Counterparty ${tp.makerRank.name} rank cap is ${tp.makerCapXmr} XMR per trade (effective trade limit: ${tp.maxAllowedXmr} XMR).`);
       }
-      throw new Error("Amount exceeds the 1 XMR beta cap.");
+      throw new Error(`Offer maximum is ${tp.offerMaxXmr} XMR.`);
     }
     showTakeStep(3);
   } catch (e) {
@@ -1066,7 +1466,10 @@ $("btn-start").onclick = async () => {
     const fiatAmt = Number($("inp-amount").value || 0);
     const xmr = Number($("inp-take-xmr").value || 0);
     const piconero = BigInt(Math.round(xmr * 1e8)) * 10_000n;
-    enforceBetaTradeCap({ principalPiconero: piconero });
+    const tp = twoPartyLimitForOffer(selectedOffer, xmr);
+    if (!tp.allowed) {
+      throw new Error(`Two-party trade limit exceeded: max ${tp.maxAllowedXmr} XMR (offer ${tp.offerMaxXmr} XMR, maker ${tp.makerCapXmr} XMR, taker ${tp.takerCapXmr} XMR).`);
+    }
 
     const destAddr = $("inp-dest").value.trim();
     const isTier0 = Boolean($("chk-tier0").checked && selectedOffer.side === "MAKER_SELLS_XMR");
@@ -1093,6 +1496,7 @@ $("btn-start").onclick = async () => {
 
     const rec = {
       tradeId,
+      offerId: selectedOffer.offerId || selectedOffer.id || "",
       offerEventId: selectedOffer.id || selectedOffer.offerId,
       offerGroupId: selectedOffer.offerGroupId || null,
       counterpartyName: selectedOffer.makerHumanName || formatAnonNym(selectedOffer.pubkey || "").humanName,
@@ -1147,10 +1551,34 @@ $("btn-start").onclick = async () => {
     openTrades.set(tradeId, rec);
     updateNavBadges();
 
+    let proposal = null;
     try {
-      const desk = await import("./lib/arbiter_desk.mjs");
-      await desk.buildContractProposal({ activeTrade: rec, nostrPubHex: nostrIdentityPubHex, signer: ceremonySigner });
+      if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+      proposal = await arbiterDeskMod.buildContractProposal({
+        activeTrade: rec,
+        nostrPubHex: nostrIdentityPubHex,
+        signer: ceremonySigner,
+        signDigest: signWorkerDigest
+      });
     } catch (_) {}
+
+    await syncBackgroundWatcher();
+    if (proposal && /^[0-9a-f]{64}$/i.test(rec.counterpartyPubHex)) {
+      try {
+        const giftEv = await arbiterDeskMod.wrapGiftPacket({
+          payload: proposal,
+          toPubHex: rec.counterpartyPubHex,
+          signer: ceremonySigner
+        });
+        const client = backgroundWatcher?.client || new NostrRelayClient({ relays: relayList() });
+        try {
+          await client.publish(giftEv);
+          rec.banner = tr("room_waiting_maker", "Encrypted trade request sent. Waiting for counterparty to accept...");
+        } finally {
+          if (!backgroundWatcher?.client) client.close();
+        }
+      } catch (_) {}
+    }
 
     await journal.saveCheckpoint(tradeId, rec.state, rec);
     renderRoom(rec);
@@ -1190,12 +1618,19 @@ function startCreateOfferWizard(existing = null) {
   $("mk-pct-input").value = (makeMarginBps / 100).toFixed(1).replace(/\.0$/, "");
   syncNominalFromPct();
 
+  const myRank = rankForTrader({ completedTrades: settledTradesCount, firstTradeSettledAtUnix: firstTradeSettledAt });
+  $("mk-min-xmr").max = String(myRank.maxXmr);
+  $("mk-max-xmr").max = String(myRank.maxXmr);
   if (existing) {
-    $("mk-min-xmr").value = String(existing.minXmr || 0.1235);
-    $("mk-max-xmr").value = String(existing.maxXmr || 0.9845);
+    $("mk-min-xmr").value = String(Math.min(myRank.maxXmr, Number(existing.minXmr || 0.0525)));
+    $("mk-max-xmr").value = String(Math.min(myRank.maxXmr, Number(existing.maxXmr || myRank.maxXmr)));
     $("desk-deposit-bps").value = String(existing.depositBps || 1500);
     $("chk-no-newbies").checked = !existing.allowFirstBuyZeroDeposit;
   } else {
+    const defMax = Number(Math.min(0.9845, myRank.maxXmr - 0.0015).toFixed(4));
+    const defMin = Number(Math.min(0.1235, Math.max(0.0125, defMax * 0.25)).toFixed(4));
+    $("mk-min-xmr").value = String(defMin);
+    $("mk-max-xmr").value = String(defMax > defMin ? defMax : myRank.maxXmr);
     $("chk-no-newbies").checked = true;
   }
 
@@ -1364,9 +1799,13 @@ $("btn-make-next-4").onclick = () => {
     const cur = activeMakeCurrency();
     const meta = currencyMetaFor(cur);
     const eff = spotRateFor(cur) * (1 + makeMarginBps / 10000);
-    const minCheck = validateTradeXmrInput($("mk-min-xmr").value, { spotFiatRate: eff, fiatDecimals: meta.decimals, rejectWholeFiat: true });
-    const maxCheck = validateTradeXmrInput($("mk-max-xmr").value, { spotFiatRate: eff, fiatDecimals: meta.decimals, rejectWholeFiat: true });
+    const myRank = rankForTrader({ completedTrades: settledTradesCount, firstTradeSettledAtUnix: firstTradeSettledAt });
+    const minCheck = validateTradeXmrInput($("mk-min-xmr").value, { spotFiatRate: eff, fiatDecimals: meta.decimals, maxXmr: MAX_PROTOCOL_TRADE_XMR, rejectWholeFiat: true });
+    const maxCheck = validateTradeXmrInput($("mk-max-xmr").value, { spotFiatRate: eff, fiatDecimals: meta.decimals, maxXmr: MAX_PROTOCOL_TRADE_XMR, rejectWholeFiat: true });
     if (maxCheck.xmr < minCheck.xmr) throw new Error("Maximum XMR must be at least Minimum XMR.");
+    if (maxCheck.xmr > myRank.maxXmr + 1e-9) {
+      throw new Error(`${myRank.name} rank limit: your maximum offer size is ${formatRankCapText(myRank.maxXmr)}.`);
+    }
     showMakeStep(5);
   } catch (e) {
     err.textContent = e.message === "WHOLE_FIAT_AMOUNT_BAD_FOR_PRIVACY"
@@ -1439,8 +1878,12 @@ $("btn-publish").onclick = async () => {
     const offerId = editingOfferId || `ORD-${cur}-${bytesToHex(rnd).toUpperCase()}`;
     const offerGroupId = `GRP-${offerId}`;
 
+    const myRank = rankForTrader({ completedTrades: settledTradesCount, firstTradeSettledAtUnix: firstTradeSettledAt });
+    if (maxXmr > myRank.maxXmr + 1e-9) {
+      throw new Error(`${myRank.name} rank limit: up to ${formatRankCapText(myRank.maxXmr)} per offer.`);
+    }
     const desk = new makerDeskMod.MakerLiquidityDesk({
-      maxOpenXmr: 1,
+      maxOpenXmr: Math.max(myRank.maxXmr, maxXmr),
       securityDepositBps: depBps,
       allowFirstBuyZeroDeposit: allowZero
     });
@@ -1455,6 +1898,8 @@ $("btn-publish").onclick = async () => {
       marginBps: makeMarginBps,
       amountMin,
       amountMax,
+      minXmr,
+      maxXmr,
       minSettledTrades: Number($("mk-min-trades").value || 0),
       minAccountAgeDays: Number($("mk-min-age").value || 0),
       operatingHours: hours,
@@ -1483,9 +1928,11 @@ $("btn-publish").onclick = async () => {
       allowFirstBuyZeroDeposit: allowZero,
       operatingHours: hours,
       timezone: tz,
+      walletAddress: $("mk-wallet-addr").value.trim(),
       paused: false
     });
     saveMyPostedOffers(list);
+    void syncBackgroundWatcher();
     renderMyOffersList();
     void refreshGlobalOrderBook();
     showView("view-my-offers");
@@ -1611,8 +2058,16 @@ function renderMyTradesList() {
     st.appendChild(bdiNode(`${roleLabel} · ${t.jitter.exactAmountToSend} ${t.code}`));
     const sub = document.createElement("span");
     sub.className = "sub";
-    sub.appendChild(bdiNode(`${t.counterpartyName || "Peer"} · ${t.rail.name} · ${t.state}`));
+    const stLabel = t.awaitingMakerAccept ? tr("room_incoming_req", "Incoming trade request") : t.state;
+    sub.appendChild(bdiNode(`${t.counterpartyName || "Peer"} · ${t.rail.name} · ${stLabel}`));
     btn.append(st, sub);
+    const unread = Number(t.unreadCount || 0) + (t.awaitingMakerAccept ? 1 : 0);
+    if (unread > 0) {
+      const pill = document.createElement("span");
+      pill.className = "unread-pill";
+      pill.appendChild(bdiNode(String(unread)));
+      btn.appendChild(pill);
+    }
     btn.onclick = () => {
       activeTrade = t;
       renderRoom(t);
@@ -1675,9 +2130,11 @@ function renderRoom(rec) {
     summaryRow(tr("lbl_amount", "Amount"), `${rec.jitter.exactAmountToSend} ${rec.code}`),
     summaryRow(tr("take_commit_lbl", "Commit Window"), `${rec.takerCommitWindowMins || 60} min`)
   );
+  $("room-maker-decision")?.classList.toggle("hidden", !Boolean(rec.awaitingMakerAccept && rec.pendingProposal));
   if (rec.outboundPacket) {
     $("out-handshake").textContent = JSON.stringify(rec.outboundPacket, null, 2);
   }
+  updateChatButtonBadge(rec);
 
   // Step 2: Lock Monero
   const eBox = $("room-escrow-dest");
@@ -1700,12 +2157,18 @@ function renderRoom(rec) {
     if (rec.jitter.memoCode) {
       bBox.append(summaryRow("Reference Code", rec.jitter.memoCode));
     }
-    const pBucket = rec.protocolBucketPayload;
-    if (pBucket && pBucket.committedHolderName) {
-      bBox.append(
-        summaryRow("Committed Account Name", `${pBucket.committedHolderName} (${pBucket.accountAgeDays}d)`),
-        summaryRow("Account Details", pBucket.accountDetails || "-")
-      );
+    const myBkt = rec.protocolBucketPayload;
+    const peerBkt = rec.peerBucketPayload;
+    const isLocalBuyer = c.roleIndex === ROLE_INDEX.BUYER;
+    const buyerBkt = isLocalBuyer ? myBkt : peerBkt;
+    const sellerBkt = isLocalBuyer ? peerBkt : myBkt;
+    if (buyerBkt && buyerBkt.committedHolderName) {
+      bBox.append(summaryRow("Committed Buyer Name", `${buyerBkt.committedHolderName} (${buyerBkt.accountAgeDays || 0}d)`));
+    }
+    if (sellerBkt && sellerBkt.accountDetails) {
+      bBox.append(summaryRow("Payment Destination", sellerBkt.accountDetails));
+    } else if (myBkt && myBkt.accountDetails) {
+      bBox.append(summaryRow("Account Details", myBkt.accountDetails));
     }
 
     const nowSec = Math.floor(Date.now() / 1000);
@@ -1770,7 +2233,96 @@ function renderRoom(rec) {
 }
 
 $("btn-toggle-chat").onclick = () => {
-  $("room-chat-panel").classList.toggle("hidden");
+  const panel = $("room-chat-panel");
+  panel.classList.toggle("hidden");
+  if (!panel.classList.contains("hidden") && activeTrade) {
+    activeTrade.unreadCount = 0;
+    void journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
+    updateNavBadges();
+  }
+};
+
+$("btn-accept-trade").onclick = async () => {
+  try {
+    if (!activeTrade || !activeTrade.pendingProposal) return;
+    let addr = String(activeTrade.receiveAddress || "").trim() || (loadSavedWallets()[0]?.address || "");
+    if (!addr) {
+      addr = String(globalThis.prompt("Enter your mainnet Monero wallet address (4... or 8...):") || "").trim();
+    }
+    const chk = await ceremonySigner("VALIDATE_ADDRESS", { net: 0, address: addr });
+    if (!addr || addr === BLOCKED_DONATION_ADDRESS || !chk?.valid) {
+      throw new Error("Valid mainnet Monero address required to accept trade.");
+    }
+    activeTrade.receiveAddress = addr;
+    rememberWallet(addr);
+
+    if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+    activeTrade.awaitingMakerAccept = false;
+    activeTrade.state = "AWAITING_ONCHAIN_DEPOSIT";
+    activeTrade.banner = tr("room_deriving_escrow", "Accepted. Deriving 2-of-3 escrow address...");
+    const res = await arbiterDeskMod.completeAndRunLiveDkg({
+      activeTrade,
+      packet: activeTrade.pendingProposal,
+      nostrPubHex: nostrIdentityPubHex,
+      signDigest: signWorkerDigest,
+      signer: ceremonySigner,
+      relays: relayList(),
+      journal
+    });
+    await syncBackgroundWatcher();
+    if (res.packet && activeTrade.pendingProposal.initiatorRoomPubHex) {
+      const replyPayload = {
+        ...res.packet,
+        accepterBucketPayload: activeTrade.protocolBucketPayload || null
+      };
+      const giftEv = await arbiterDeskMod.wrapGiftPacket({
+        payload: replyPayload,
+        toPubHex: activeTrade.pendingProposal.initiatorRoomPubHex,
+        signer: ceremonySigner
+      });
+      const client = backgroundWatcher?.client || new NostrRelayClient({ relays: relayList() });
+      try {
+        await client.publish(giftEv);
+      } finally {
+        if (!backgroundWatcher?.client) client.close();
+      }
+    }
+    await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
+    updateNavBadges();
+    renderRoom(activeTrade);
+  } catch (err) {
+    alert(err.message);
+    renderRoom(activeTrade);
+  }
+};
+
+$("btn-decline-trade").onclick = async () => {
+  if (!activeTrade) return;
+  const tid = activeTrade.tradeId;
+  const prop = activeTrade.pendingProposal;
+  if (prop?.initiatorRoomPubHex) {
+    try {
+      if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+      const declinedAt = Math.floor(Date.now() / 1000);
+      const bodyStr = JSON.stringify({ format: arbiterDeskMod.DECLINE_FORMAT, tradeId: tid, declinedAt });
+      const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyStr));
+      const sigHex = await signWorkerDigest(bytesToHex(new Uint8Array(digestBytes)));
+      const giftEv = await arbiterDeskMod.wrapGiftPacket({
+        payload: { format: arbiterDeskMod.DECLINE_FORMAT, tradeId: tid, declinedAt, sigHex },
+        toPubHex: prop.initiatorRoomPubHex,
+        signer: ceremonySigner
+      });
+      const client = backgroundWatcher?.client || new NostrRelayClient({ relays: relayList() });
+      try { await client.publish(giftEv); } finally { if (!backgroundWatcher?.client) client.close(); }
+    } catch (_) {}
+  }
+  openTrades.delete(tid);
+  await journal.clearTrade(tid);
+  activeTrade = null;
+  await syncBackgroundWatcher();
+  updateNavBadges();
+  renderMyTradesList();
+  showView("view-my-trades");
 };
 $("btn-copy-escrow-addr").onclick = () => {
   if (activeTrade?.ceremony?.depositAddress) navigator.clipboard?.writeText(activeTrade.ceremony.depositAddress);
@@ -1836,7 +2388,8 @@ $("btn-apply-packet").onclick = async () => {
       nostrPubHex: nostrIdentityPubHex,
       signDigest: signWorkerDigest,
       signer: ceremonySigner,
-      relays: relayList()
+      relays: relayList(),
+      journal
     });
     activeTrade.banner = res.status === "AWAITING_COUNTERPARTY_COSIGN"
       ? "Half-signed. Share the updated packet back to finish key setup."
@@ -1909,6 +2462,10 @@ $("btn-conf").onclick = async () => {
       activeTrade.depositConfirmations = sellerLive.confirmations;
     }
 
+    if (isCurrentTransportOnion()) {
+      activeTrade.usedOnion = true;
+      lsSet(localStatsKey("xmr_used_onion"), "1");
+    }
     activateTwoStagePaymentWindow(activeTrade, Math.floor(Date.now() / 1000), activeTrade.rail.name);
     activeTrade.banner = null;
     await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
@@ -1962,7 +2519,8 @@ async function executeEscrowSettlement(mode = null) {
       signer: ceremonySigner,
       relays: relayList(),
       onPayoutReview: payoutReview,
-      mode
+      mode,
+      journal
     });
     if (!res?.txidHex || !res?.txHex) return alert("Signing did not complete.");
     await broadcastSignedTx({
@@ -1972,20 +2530,78 @@ async function executeEscrowSettlement(mode = null) {
       verifyNodes: parseNodeList($("adv-node-a").value),
       isOnion: isOnionHost
     });
+    if (!makerDeskMod) makerDeskMod = await import("./lib/maker_desk.mjs");
+    let feeTxKeyHex = null;
+    if (mode !== "CANCEL_REFUND" && Array.isArray(res.txKeys) && res.txKeys.length) {
+      const pAtom = BigInt(activeTrade.escrowSummary?.principalAtomic || activeTrade.principalPiconero || "0");
+      const minFee = (pAtom * BigInt(PROTOCOL_FEE_BPS_NUM)) / 10_000n;
+      feeTxKeyHex = await makerDeskMod.findFeeTxKeyHex({
+        txHex: res.txHex,
+        txKeys: res.txKeys,
+        feeAddress: PROTOCOL_FEE_ADDRESS,
+        minFeeAtomic: minFee > 0n ? minFee : 1n,
+        signer: ceremonySigner
+      });
+    }
+    activeTrade.feeTxKeyHex = feeTxKeyHex;
     activeTrade.ceremony = {
       ...(activeTrade.ceremony || {}),
       state: "TX_SIGNED",
       txidHex: res.txidHex,
       txBytes: res.txBytes,
-      minerFee: res.minerFee
+      minerFee: res.minerFee,
+      feeTxKeyHex
     };
     activeTrade.state = mode === "CANCEL_REFUND" ? "REFUNDED_0_FEE" : "RELEASED_2_OF_3";
     if (mode !== "CANCEL_REFUND") {
+      const nowUnix = Math.floor(Date.now() / 1000);
       settledTradesCount += 1;
       lsSet("xmr_settled_count", String(settledTradesCount));
       if (!firstTradeSettledAt) {
-        firstTradeSettledAt = Math.floor(Date.now() / 1000);
+        firstTradeSettledAt = nowUnix;
         lsSet("xmr_first_settled_at", String(firstTradeSettledAt));
+      }
+      const usedOnion = Boolean(activeTrade.usedOnion || isCurrentTransportOnion());
+      activeTrade.usedOnion = usedOnion;
+      if (usedOnion) lsSet(localStatsKey("xmr_used_onion"), "1");
+      const startRef = Number(activeTrade.confirmedAtUnix || activeTrade.createdAtUnix || nowUnix);
+      const turnSec = Math.max(1, nowUnix - startRef);
+      activeTrade.settledTurnSec = turnSec;
+      if (feeTxKeyHex && activeTrade.contract && activeTrade.contractDigestHex && activeTrade.contractSignatures) {
+        try {
+          const baseTpl = makerDeskMod.buildSignedTradeReceiptTemplate({
+            contractDigestHex: activeTrade.contractDigestHex,
+            contractSignatures: activeTrade.contractSignatures,
+            buyerNostrPub: activeTrade.contract.buyerNostrPub,
+            sellerNostrPub: activeTrade.contract.sellerNostrPub,
+            principalAtomic: activeTrade.escrowSummary.principalAtomic,
+            settlementTxid: res.txidHex,
+            feeTxKeyHex,
+            currency: activeTrade.code || null,
+            makerSide: activeTrade.side || null,
+            turnSec,
+            referrerPub: lsGet("xmr_referred_by") || null,
+            usedOnion,
+            disputed: Boolean(activeTrade.disputed)
+          });
+          const pubRes = await publishNostrTemplates([baseTpl]);
+          if (pubRes?.events?.length) cachedReceipts.unshift(...pubRes.events);
+        } catch (_) {}
+      }
+      const hist = loadLocalTradeHistory();
+      if (!hist.some((h) => h.txid === res.txidHex)) {
+        hist.push({
+          txid: res.txidHex,
+          settledAt: nowUnix,
+          peerPub: activeTrade.counterpartyPubHex || "",
+          currency: activeTrade.code || "USD",
+          isBuyer: activeTrade.ceremony?.roleIndex === ROLE_INDEX.BUYER,
+          turnSec,
+          disputed: Boolean(activeTrade.disputed),
+          usedOnion,
+          isBeta: true
+        });
+        saveLocalTradeHistory(hist);
       }
     }
     await journal.saveCheckpoint(activeTrade.tradeId, "CLOSED", activeTrade);
@@ -2081,11 +2697,20 @@ $("btn-submit-review").onclick = async () => {
       sellerNostrPub: activeTrade.contract.sellerNostrPub,
       principalAtomic: activeTrade.escrowSummary.principalAtomic,
       settlementTxid: activeTrade.ceremony.txidHex,
+      feeTxKeyHex: activeTrade.ceremony?.feeTxKeyHex || activeTrade.feeTxKeyHex || null,
+      currency: activeTrade.code || null,
+      makerSide: activeTrade.side || null,
+      turnSec: activeTrade.settledTurnSec || null,
+      makerReplySec: activeTrade.settledTurnSec || null,
+      referrerPub: lsGet("xmr_referred_by") || null,
+      usedOnion: Boolean(activeTrade.usedOnion),
       disputed: Boolean(activeTrade.disputed),
       ratingStars: selectedRatingStars,
       testimonial: $("inp-testimonial").value
     });
-    await publishNostrTemplates([tpl]);
+    const pubRes = await publishNostrTemplates([tpl]);
+    if (pubRes?.events?.length) cachedReceipts.unshift(...pubRes.events);
+    void refreshPeerReputations([activeTrade.contract.buyerNostrPub, activeTrade.contract.sellerNostrPub]);
     $("out-review-status").textContent = "Endorsement published.";
   } catch (err) {
     $("out-review-status").textContent = err.message;
@@ -2099,6 +2724,7 @@ $("btn-close-room").onclick = async () => {
     await journal.clearTrade(activeTrade.tradeId);
   }
   activeTrade = null;
+  void syncBackgroundWatcher();
   updateNavBadges();
   showView("view-home");
 };
@@ -2173,11 +2799,24 @@ async function ensureTradeChatSession(rec) {
     disputed: Boolean(rec.disputed),
     signer: ceremonySigner,
     transport: activeChatTransport,
-    onMessage: (_msg, all) => {
-      if (!activeTrade || activeTrade.tradeId !== rec.tradeId) return;
-      activeTrade.chatMessages = all.map((x) => ({ ...x }));
-      void journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
-      renderChatLog(activeTrade);
+    onMessage: (msg, all) => {
+      const target = openTrades.get(rec.tradeId) || rec;
+      const prevCount = Array.isArray(target.chatMessages) ? target.chatMessages.length : 0;
+      target.chatMessages = all.map((x) => ({ ...x }));
+      const isNewPeerMsg = all.length > prevCount && Number(msg?.role) !== Number(target.ceremony?.roleIndex);
+      const chatVisible = activeTrade?.tradeId === target.tradeId
+        && !$("view-room")?.classList.contains("hidden")
+        && !$("room-chat-panel")?.classList.contains("hidden")
+        && !document.hidden;
+      if (isNewPeerMsg && !chatVisible) {
+        target.unreadCount = Number(target.unreadCount || 0) + 1;
+        notifyUserTradeEvent("MoneroSouk", `New encrypted message (${target.tradeId})`, target.tradeId);
+      }
+      void journal.saveCheckpoint(target.tradeId, target.state, target);
+      updateNavBadges();
+      if (activeTrade && activeTrade.tradeId === target.tradeId) {
+        renderChatLog(activeTrade);
+      }
     }
   });
   if (Array.isArray(rec.chatMessages) && rec.chatMessages.length) {
@@ -2400,22 +3039,124 @@ $("btn-apply-custom-node").onclick = () => {
   }
   const existingA = parseNodeList($("adv-node-a").value).filter((u) => u !== raw);
   $("adv-node-a").value = [raw, ...existingA.slice(0, 2)].join(", ");
-  if (raw.includes(".onion")) $("adv-net").value = "tor_vpn";
+  if (raw.includes(".onion")) {
+    $("adv-net").value = "tor_vpn";
+    if (typeof applyAndroidProxySelection === "function") applyAndroidProxySelection();
+  }
   updateConnectivityBadge(relayConnected ? "online" : "offline");
   $("out-custom-node").textContent = `Custom lookup node active: ${raw}`;
 };
 
 // PROFILE & 24-WORD BACKUP HANDLERS
-function openMyProfile() {
+function renderMyProfileContents() {
+  const myRep = peerRepCache.get(String(nostrIdentityPubHex || "").toLowerCase()) || {
+    settledTrades: 0,
+    disputes: 0,
+    ageDays: 0,
+    firstSeenAt: null,
+    averageStars: null,
+    medianReplySec: null,
+    testimonials: [],
+    tradeRecords: [],
+    referrals: []
+  };
+  const effTrades = Math.max(settledTradesCount, Number(myRep.settledTrades || 0));
+  const effFirstAt = firstTradeSettledAt || myRep.firstSeenAt || null;
+  const prog = rankProgressForTrader({
+    completedTrades: effTrades,
+    firstTradeSettledAtUnix: effFirstAt,
+    ageDays: myRep.ageDays || null
+  });
+  renderRankHeroInto($("prof-rank-card"), prog);
+
   $("prof-stat-trades").textContent = "";
-  $("prof-stat-trades").appendChild(bdiNode(String(settledTradesCount)));
-  const myRep = peerRepCache.get(nostrIdentityPubHex) || { ageDays: 0, averageStars: null, medianReplySec: null, testimonials: [] };
+  $("prof-stat-trades").appendChild(bdiNode(String(effTrades)));
   $("prof-stat-days").textContent = "";
-  $("prof-stat-days").appendChild(bdiNode(`${myRep.ageDays}d`));
+  $("prof-stat-days").appendChild(bdiNode(`${Math.max(prog.activeDays, Number(myRep.ageDays || 0))}d`));
   $("prof-stat-rating").textContent = "";
   $("prof-stat-rating").appendChild(bdiNode(myRep.averageStars != null ? `★ ${myRep.averageStars}` : "-"));
   $("prof-stat-reply").textContent = "";
   $("prof-stat-reply").appendChild(bdiNode(myRep.medianReplySec != null ? `${Math.max(1, Math.round(myRep.medianReplySec / 60))}m` : "-"));
+
+  const mergedTrades = [...loadLocalTradeHistory()];
+  for (const rt of myRep.tradeRecords || []) {
+    if (rt && rt.txid && !mergedTrades.some((x) => x.txid === rt.txid)) mergedTrades.push(rt);
+  }
+  const matrixJoinedAt = Number(lsGet(localStatsKey("xmr_matrix_joined_at")) || 0) || null;
+  const usedOnion = lsGet(localStatsKey("xmr_used_onion")) === "1";
+  const persisted = loadPersistedBadgeUnlocks();
+  const ach = evaluateTraderAchievements({
+    selfPubkey: nostrIdentityPubHex || "",
+    trades: mergedTrades,
+    settledTrades: effTrades,
+    disputes: myRep.disputes || 0,
+    medianTurnSec: myRep.medianReplySec ?? null,
+    referrals: myRep.referrals || [],
+    matrixJoinedAt,
+    usedOnionNodeOrRelay: usedOnion,
+    persistedUnlocks: persisted
+  });
+  savePersistedBadgeUnlocks(ach.nextUnlocks);
+  renderEarnedBadgesInto($("prof-earned-badges"), ach.earned, true);
+
+  const lockedBox = $("prof-locked-badges");
+  if (lockedBox) {
+    lockedBox.textContent = "";
+    for (const b of ach.locked) {
+      const row = document.createElement("div");
+      row.className = "badge-roadmap-row";
+      const img = document.createElement("img");
+      img.width = 36;
+      img.height = 36;
+      img.alt = b.name;
+      img.src = svgToDataUri(b.svg);
+      const meta = document.createElement("div");
+      meta.className = "badge-roadmap-meta";
+      const st = document.createElement("strong");
+      st.appendChild(bdiNode(b.name));
+      const req = document.createElement("span");
+      req.className = "sub";
+      req.appendChild(bdiNode(b.requirement));
+      meta.append(st, req);
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.appendChild(bdiNode(b.progressText));
+      row.append(img, meta, chip);
+      lockedBox.appendChild(row);
+    }
+  }
+
+  const ladderBox = $("prof-rank-ladder");
+  if (ladderBox) {
+    ladderBox.textContent = "";
+    for (const r of TRADE_RANKS) {
+      const isCurrent = r.index === prog.rank.index;
+      const isUnlocked = r.index <= prog.rank.index;
+      const row = document.createElement("div");
+      row.className = `badge-roadmap-row${isCurrent ? " current" : isUnlocked ? " unlocked" : ""}`;
+      if (r.levels > 0) {
+        const lv = isCurrent ? prog.sublevel : (isUnlocked ? r.levels : 1);
+        const svg = renderRankBadgeSvg(r.key, lv, 36);
+        const img = document.createElement("img");
+        img.width = 36;
+        img.height = 36;
+        img.alt = r.name;
+        img.src = svgToDataUri(svg);
+        row.appendChild(img);
+      }
+      const meta = document.createElement("div");
+      meta.className = "badge-roadmap-meta";
+      const st = document.createElement("strong");
+      const subNote = r.levels > 0 ? ` (${r.levels} levels)` : "";
+      st.appendChild(bdiNode(`${r.name}${subNote} · ${formatRankCapText(r.maxXmr)}`));
+      const req = document.createElement("span");
+      req.className = "sub";
+      req.appendChild(bdiNode(`${r.trades} ${tr("prof_trades", "Trades")} · ${r.days}d`));
+      meta.append(st, req);
+      row.appendChild(meta);
+      ladderBox.appendChild(row);
+    }
+  }
 
   const tBox = $("prof-testimonials-list");
   tBox.textContent = "";
@@ -2432,7 +3173,12 @@ function openMyProfile() {
       tBox.appendChild(c);
     }
   }
+}
+
+function openMyProfile() {
+  renderMyProfileContents();
   showView("view-profile");
+  if (nostrIdentityPubHex) void refreshPeerReputations([nostrIdentityPubHex]);
 }
 
 $("btn-export-nym").onclick = async () => {
@@ -2527,10 +3273,44 @@ $("card-see-offers").onclick = () => {
   showView("view-see-offers");
 };
 $("card-create-offer").onclick = () => startCreateOfferWizard(null);
+$("btn-see-create-offer").onclick = () => {
+  const cur = selectedCurrencies.size ? [...selectedCurrencies][0] : null;
+  const preRails = selectedRails.size ? [...selectedRails] : null;
+  const makerSide = browseSide === "MAKER_SELLS_XMR" ? "MAKER_BUYS_XMR" : "MAKER_SELLS_XMR";
+  startCreateOfferWizard(null);
+  makeDirection = makerSide;
+  $("btn-mk-dir-sell").classList.toggle("active", makeDirection === "MAKER_SELLS_XMR");
+  $("btn-mk-dir-buy").classList.toggle("active", makeDirection === "MAKER_BUYS_XMR");
+  if (cur && [...$("mk-currency").options].some((o) => o.value === cur)) {
+    $("mk-currency").value = cur;
+  }
+  syncMakeCurrencyRails(preRails);
+};
 $("btn-my-offers-new").onclick = () => startCreateOfferWizard(null);
 $("btn-back-trades").onclick = () => { renderMyTradesList(); showView("view-my-trades"); };
 
 $("nym-pill").onclick = openMyProfile;
+if ($("btn-prof-matrix")) {
+  $("btn-prof-matrix").addEventListener("click", () => {
+    if (!lsGet(localStatsKey("xmr_matrix_joined_at"))) {
+      lsSet(localStatsKey("xmr_matrix_joined_at"), String(Math.floor(Date.now() / 1000)));
+    }
+    setTimeout(() => {
+      if (!$("view-profile")?.classList.contains("hidden")) openMyProfile();
+    }, 50);
+  });
+}
+if ($("btn-prof-copy-ref")) {
+  $("btn-prof-copy-ref").onclick = async () => {
+    if (!nostrIdentityPubHex) return;
+    const base = isOnionHost
+      ? "http://kkfytyloksrf77iewwwyiwhcnbybvo5uezu5r3wdxtxk5wnnd2cpofad.onion/app/"
+      : "https://monerosouk.com/app/";
+    const link = `${base}#ref=${nostrIdentityPubHex}`;
+    try { await navigator.clipboard?.writeText(link); } catch (_) {}
+    if ($("out-prof-ref")) $("out-prof-ref").textContent = link;
+  };
+}
 $("btn-profile-close").onclick = () => showView("view-home");
 $("btn-peer-close").onclick = () => showView("view-see-offers");
 $("btn-gear").onclick = () => { renderPaymentBucketsUI(); showView("view-gear"); };
@@ -2599,6 +3379,293 @@ function populateStaticCurrencySelects() {
   syncMakeCurrencyRails(null);
 }
 
+async function handleIncomingMakerProposal(packet) {
+  if (!packet || packet.format !== "monerosouk-contract-proposal-v1" || !nostrIdentityPubHex) return;
+  const tid = String(packet.tradeId || "").trim();
+  if (!tid || openTrades.has(tid) || seenProposalTradeIds.has(tid)) return;
+  if (openTrades.size >= 24) return;
+
+  if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+  const { core } = await arbiterDeskMod.verifyContractProposal({
+    packet,
+    signer: ceremonySigner,
+    requireSignature: true
+  });
+  if (core.initiatorNostrPub === nostrIdentityPubHex.toLowerCase()) return;
+  if (core.arbiterNostrPub !== PINNED_ARBITER.pubHex.toLowerCase()) return;
+
+  const nowMs = Date.now();
+  const sRec = proposalSenderCounts.get(core.initiatorNostrPub);
+  if (sRec && nowMs - sRec.ts < 600000 && sRec.count >= 3) return;
+  proposalSenderCounts.set(core.initiatorNostrPub, {
+    count: sRec && nowMs - sRec.ts < 600000 ? sRec.count + 1 : 1,
+    ts: sRec && nowMs - sRec.ts < 600000 ? sRec.ts : nowMs
+  });
+
+  const myOffers = loadMyPostedOffers().filter((o) => !o.paused);
+  const expectedSide = core.initiatorRole === 1 ? "MAKER_SELLS_XMR" : "MAKER_BUYS_XMR";
+  const matchedOffer = myOffers.find((o) =>
+    (core.offerId && (o.id === core.offerId || core.offerId.startsWith(`${o.id}-R`)))
+    || (packet.offerGroupId && o.offerGroupId === packet.offerGroupId)
+    || (o.side === expectedSide && o.currency === String(packet.currency || "").toUpperCase())
+  );
+  if (!matchedOffer) return;
+
+  const xmr = Number(BigInt(core.amountAtomic)) / 1e12;
+  const peerRep = peerRepCache.get(core.initiatorNostrPub) || { settledTrades: 0, firstSeenAt: null, ageDays: 0 };
+  const tp = evaluateTwoPartyTradeLimit({
+    amountXmr: xmr,
+    offerMaxXmr: matchedOffer.maxXmr || MAX_PROTOCOL_TRADE_XMR,
+    makerTrades: settledTradesCount,
+    makerFirstTradeAtUnix: firstTradeSettledAt,
+    takerTrades: peerRep.settledTrades || 0,
+    takerFirstTradeAtUnix: peerRep.firstSeenAt || null,
+    takerAgeDays: peerRep.ageDays ?? null
+  });
+  if (!tp.allowed) return;
+
+  seenProposalTradeIds.add(tid);
+  const makerRole = core.initiatorRole === 1 ? ROLE_INDEX.SELLER : ROLE_INDEX.BUYER;
+  const cur = matchedOffer.currency;
+  const meta = currencyMetaFor(cur);
+  const railName = String(packet.railName || matchedOffer.rails?.[0] || "Custom");
+  const railObj = { id: railName, name: railName, tier: "INSTANT_PUSH", supportsMemo: true };
+  const spot = spotRateFor(cur);
+  const eff = spot * (1 + Number(matchedOffer.marginBps || 0) / 10000);
+  const baseFiat = Number(packet.fiatAmount || (xmr * eff).toFixed(meta.decimals));
+  const jitter = await computeCurrencyJitter({ tradeId: tid, baseAmount: baseFiat, currencyMeta: meta, railMeta: railObj });
+  if (Number(packet.fiatAmount) > 0) jitter.exactAmountToSend = Number(packet.fiatAmount);
+  const timingPolicy = getRailTimingPolicy(railName);
+  const walletAddr = matchedOffer.walletAddress || loadSavedWallets()[0]?.address || "";
+  const escrow = computeDualDepositEscrow({
+    principalPiconero: BigInt(core.amountAtomic),
+    depositBps: core.depositBps,
+    isTier0: core.isTier0,
+    buyerPayoutAddress: makerRole === ROLE_INDEX.BUYER ? (walletAddr || PROTOCOL_FEE_ADDRESS) : core.initiatorAddress,
+    sellerRefundAddress: makerRole === ROLE_INDEX.SELLER ? (walletAddr || PROTOCOL_FEE_ADDRESS) : core.initiatorAddress
+  });
+
+  const matchingBucket = loadPaymentBuckets().find(
+    (b) => b.railId.toLowerCase() === railName.toLowerCase()
+  ) || null;
+  const myBucketPayload = matchingBucket ? buildProtocolPaymentPayload({ bucket: matchingBucket }) : null;
+  const split = deriveTwoKeyIdentitySplit();
+  const roomPub = String((await ceremonySigner("SECP_XONLY_PUB", { skHex: split.ephemeralTradeRoomSeedHex })).pubHex).toLowerCase();
+
+  const rec = {
+    tradeId: tid,
+    offerId: matchedOffer.id,
+    offerEventId: core.offerEventId || matchedOffer.id,
+    offerGroupId: matchedOffer.offerGroupId || null,
+    counterpartyName: formatAnonNym(core.initiatorNostrPub).humanName,
+    counterpartyPubHex: core.initiatorNostrPub,
+    code: cur,
+    rail: railObj,
+    railTimingPolicy: timingPolicy,
+    winMins: Math.round(core.paymentWindowSec / 60),
+    takerCommitWindowMins: Number(packet.takerCommitWindowMins || 60),
+    arbiterId: PINNED_ARBITER.id,
+    arbiterPubHex: PINNED_ARBITER.pubHex,
+    arbiterFeeAddress: PINNED_ARBITER.feeAddress,
+    side: matchedOffer.side,
+    tipBps: PROTOCOL_FEE_BPS_NUM,
+    principalPiconero: core.amountAtomic,
+    depositBps: escrow.sellerDepositBps,
+    isTier0: core.isTier0,
+    protocolBucketPayload: myBucketPayload,
+    peerBucketPayload: packet.initiatorBucketPayload || null,
+    pendingProposal: packet,
+    awaitingMakerAccept: true,
+    unreadCount: 0,
+    escrowSummary: {
+      principalAtomic: escrow.principalPiconero.toString(),
+      sellerDepositAtomic: escrow.sellerDepositAtomic.toString(),
+      buyerDepositAtomic: escrow.buyerDepositAtomic.toString(),
+      sellerFundingAtomic: escrow.sellerFundingAtomic.toString(),
+      buyerFundingAtomic: escrow.buyerFundingAtomic.toString(),
+      totalEscrowAtomic: escrow.totalEscrowAtomic.toString(),
+      protocolFeeAtomic: escrow.protocolFeeAtomic.toString(),
+      minerFeePiconero: escrow.minerFeePiconero.toString(),
+      happyBuyerNet: escrow.plans.happyRelease.primaryAmount.toString()
+    },
+    feeRouting: "PROTOCOL",
+    disputed: false,
+    verificationCode: null,
+    jitter,
+    receiveAddress: walletAddr,
+    localRoomSeedHex: split.ephemeralTradeRoomSeedHex,
+    localRoomPubHex: roomPub,
+    state: "AWAITING_MAKER_DECISION",
+    createdAtUnix: Math.floor(Date.now() / 1000),
+    banner: tr("room_incoming_req", "Incoming trade request"),
+    ceremony: {
+      role: makerRole === ROLE_INDEX.BUYER ? "BUYER" : "SELLER",
+      roleIndex: makerRole,
+      state: "PROPOSAL_RECEIVED",
+      depositReady: false,
+      peers: []
+    }
+  };
+
+  openTrades.set(tid, rec);
+  await journal.saveCheckpoint(tid, rec.state, rec);
+  await syncBackgroundWatcher();
+  updateNavBadges();
+  if (!$("view-my-trades")?.classList.contains("hidden")) renderMyTradesList();
+  notifyUserTradeEvent("MoneroSouk", `${tr("room_incoming_req", "Incoming trade request")} (${tid})`, tid);
+}
+
+async function handleWatchedRoomPacket(rec, msg, ev) {
+  if (!rec || !msg || typeof msg !== "object") return;
+  if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+
+  if (msg.format === arbiterDeskMod.DECLINE_FORMAT && String(msg.tradeId) === rec.tradeId) {
+    if (!/^[0-9a-f]{64}$/i.test(rec.counterpartyPubHex) || !/^[0-9a-f]{128}$/i.test(String(msg.sigHex || ""))) return;
+    const bodyStr = JSON.stringify({ format: arbiterDeskMod.DECLINE_FORMAT, tradeId: rec.tradeId, declinedAt: Number(msg.declinedAt || 0) });
+    const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyStr));
+    const ok = await ceremonySigner("BIP340_VERIFY", {
+      pubHex: rec.counterpartyPubHex.toLowerCase(),
+      msgHex: bytesToHex(new Uint8Array(digestBytes)),
+      sigHex: String(msg.sigHex).toLowerCase()
+    });
+    if (!ok || !ok.valid) return;
+    rec.state = "DECLINED_BY_MAKER";
+    rec.banner = "Counterparty passed on this trade request.";
+    await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+    notifyUserTradeEvent("MoneroSouk", `Trade update (${rec.tradeId})`, rec.tradeId);
+    if (activeTrade?.tradeId === rec.tradeId) renderRoom(rec);
+    return;
+  }
+
+  if (msg.format === arbiterDeskMod.CONTRACT_SIGNED_FORMAT && msg.contract?.tradeId === rec.tradeId) {
+    if (rec._dkgRunning || rec.ceremony?.depositReady) return;
+    if (msg.accepterBucketPayload && !rec.peerBucketPayload) {
+      rec.peerBucketPayload = msg.accepterBucketPayload;
+    }
+    rec._dkgRunning = true;
+    rec.banner = tr("room_deriving_escrow", "Accepted. Deriving 2-of-3 escrow address...");
+    if (activeTrade?.tradeId === rec.tradeId) renderRoom(rec);
+    try {
+      await arbiterDeskMod.completeAndRunLiveDkg({
+        activeTrade: rec,
+        packet: msg,
+        nostrPubHex: nostrIdentityPubHex,
+        signDigest: signWorkerDigest,
+        signer: ceremonySigner,
+        relays: relayList(),
+        journal
+      });
+      rec.banner = "Escrow address ready.";
+      await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+      notifyUserTradeEvent("MoneroSouk", `Escrow address ready (${rec.tradeId})`, rec.tradeId);
+      if (activeTrade?.tradeId === rec.tradeId) renderRoom(rec);
+      if (!$("view-my-trades")?.classList.contains("hidden")) renderMyTradesList();
+    } catch (err) {
+      rec.banner = `Key setup error: ${err.message}`;
+      if (activeTrade?.tradeId === rec.tradeId) renderRoom(rec);
+    } finally {
+      rec._dkgRunning = false;
+    }
+    return;
+  }
+
+  if (msg.format === arbiterDeskMod.RULING_FORMAT && String(msg.tradeId) === rec.tradeId && rec.contract) {
+    if (String(ev?.pubkey || "").toLowerCase() !== String(rec.contract.arbiterNostrPub || "").toLowerCase()) return;
+    await arbiterDeskMod.verifyArbiterRuling({
+      ruling: msg,
+      contract: rec.contract,
+      contractDigestHex: rec.contractDigestHex,
+      groupPubHex: rec.ceremony?.groupPubHex || null,
+      depositAddress: rec.ceremony?.depositAddress || null,
+      depositInputsHex: rec.depositInputsHex || null,
+      signer: ceremonySigner
+    });
+    rec.arbiterRuling = msg;
+    rec.unreadCount = Number(rec.unreadCount || 0) + 1;
+    await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+    updateNavBadges();
+    notifyUserTradeEvent("MoneroSouk", `Arbiter ruling received (${rec.tradeId})`, rec.tradeId);
+    if (activeTrade?.tradeId === rec.tradeId) renderRoom(rec);
+  }
+}
+
+async function syncBackgroundWatcher() {
+  try {
+    if (!tradeChatMod) tradeChatMod = await import("./lib/trade_chat.mjs");
+    if (!backgroundWatcher) {
+      backgroundWatcher = new tradeChatMod.MultiRoomTradeWatcher({
+        signer: ceremonySigner,
+        decryptInbox: async (peerPubHex, ciphertext) => {
+          const r = await callWorker("NOSTR_NIP44_DECRYPT", { peerPubHex, ciphertext });
+          return r && r.ok ? r.plaintext : null;
+        },
+        onProposalEvent: (pkt) => handleIncomingMakerProposal(pkt),
+        onChatMessage: async (rec, message) => {
+          if (activeChatSession && activeChatSession.tradeId === rec.tradeId) {
+            activeChatSession._recordVerified(message);
+            return;
+          }
+          const isSelf = Number(message.role) === Number(rec.ceremony?.roleIndex);
+          if (!isSelf) {
+            rec.unreadCount = Number(rec.unreadCount || 0) + 1;
+            notifyUserTradeEvent("MoneroSouk", `New encrypted message (${rec.tradeId})`, rec.tradeId);
+          }
+          await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+          updateNavBadges();
+          if (activeTrade?.tradeId === rec.tradeId) renderChatLog(activeTrade);
+          if (!$("view-my-trades")?.classList.contains("hidden")) renderMyTradesList();
+        },
+        onRoomPacket: (rec, pkt, ev) => handleWatchedRoomPacket(rec, pkt, ev)
+      });
+    }
+    await backgroundWatcher.sync({
+      relays: relayList(),
+      identityPubHex: nostrIdentityPubHex || "",
+      trades: openTrades
+    });
+  } catch (_) {}
+}
+
+if ($("chk-sound-alerts")) {
+  $("chk-sound-alerts").checked = lsGet("xmr_sound_alerts", "1") !== "0";
+  $("chk-sound-alerts").onchange = () => {
+    lsSet("xmr_sound_alerts", $("chk-sound-alerts").checked ? "1" : "0");
+  };
+}
+if ($("btn-enable-notifs")) {
+  $("btn-enable-notifs").onclick = async () => {
+    if (isAndroidApk) {
+      syncAndroidTradeGuard(openTrades.size, loadMyPostedOffers().filter((o) => !o.paused).length);
+      if ($("out-notif-status")) $("out-notif-status").textContent = tr("notif_enabled", "Trade alerts active");
+      return;
+    }
+    if (typeof globalThis.Notification === "function") {
+      const perm = await Notification.requestPermission();
+      if ($("out-notif-status")) {
+        $("out-notif-status").textContent = perm === "granted" ? tr("notif_enabled", "Trade alerts active") : perm;
+      }
+    }
+  };
+}
+if ($("btn-battery-opt")) {
+  $("btn-battery-opt").onclick = () => {
+    try { globalThis.MoneroSoukAndroid?.requestBatteryUnrestricted?.(); } catch (_) {}
+    setTimeout(refreshAndroidBatteryPrompt, 1500);
+  };
+}
+if ($("adv-relays")) {
+  $("adv-relays").onchange = () => { void syncBackgroundWatcher(); };
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    refreshAndroidBatteryPrompt();
+    if (activeTrade && !$("view-room")?.classList.contains("hidden") && !$("room-chat-panel")?.classList.contains("hidden")) {
+      activeTrade.unreadCount = 0;
+      updateNavBadges();
+    }
+  }
+});
+
 let appBooted = false;
 async function bootApp() {
   if (appBooted) return;
@@ -2615,6 +3682,7 @@ async function bootApp() {
     }
   }
   updateNavBadges();
+  void syncBackgroundWatcher();
 }
 
 function enterApp() {
@@ -2630,6 +3698,8 @@ $("btn-warn-continue").onclick = enterApp;
   if (isOnionHost || isAndroidApk) {
     $("view-warn").classList.add("hidden");
     $("app-shell").classList.remove("hidden");
+  } else {
+    $("view-warn").classList.remove("hidden");
   }
   const nodeSets = nodeSetsForHost(location.hostname);
   $("adv-node-a").value = nodeSets.lookup.map((n) => n.url).join(", ");
@@ -2646,7 +3716,7 @@ $("btn-warn-continue").onclick = enterApp;
   updateConnectivityBadge("connecting");
   const railsRes = await fetch("./data/rails.json");
   catalog = await railsRes.json();
-  await loadLocale("en");
+  await loadLocale(lsGet("xmr_lang", "en") || "en");
   populateStaticCurrencySelects();
   updateNavBadges();
   if (isOnionHost || isAndroidApk) {

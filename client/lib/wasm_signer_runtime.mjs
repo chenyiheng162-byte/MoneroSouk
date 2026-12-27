@@ -1,6 +1,6 @@
 import { createSignerAbi } from "./signer_abi.mjs";
 
-export const EXPECTED_WASM_SHA256 = /* WASM_SHA256_START */"d845fce75fd6175fdbb5c4b8c9fbd4dc4d7d8509752d3482fda5faa5b852024b"/* WASM_SHA256_END */;
+export const EXPECTED_WASM_SHA256 = /* WASM_SHA256_START */"9848bab0b9c49a1831cec8cb3f0b607697959c895647de998809e47eba6805ba"/* WASM_SHA256_END */;
 
 let abi = null;
 let pending = null;
