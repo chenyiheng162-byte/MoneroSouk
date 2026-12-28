@@ -162,6 +162,7 @@
   "notif_enable_btn": "Enable Trade Alerts",
   "notif_enabled": "Trade alerts active",
   "notif_sound_chk": "Play sound on trade and chat updates",
+  "offers_cached": "Showing cached offers.",
   "offers_empty": "You have no posted offers yet.",
   "pm_ack_chk": "I confirm this name matches my payment account and understand the deposit rule.",
   "pm_add_title": "Add Payment Account",

@@ -162,6 +162,7 @@
   "notif_enable_btn": "Bật thông báo giao dịch",
   "notif_enabled": "Đã bật thông báo giao dịch",
   "notif_sound_chk": "Phát âm thanh khi có cập nhật giao dịch và chat",
+  "offers_cached": "Đang hiển thị các lời chào đã tải trước đó.",
   "offers_empty": "Bạn chưa đăng lời chào nào.",
   "pm_ack_chk": "Tôi xác nhận tên này khớp tài khoản thanh toán của tôi và hiểu quy tắc tiền cọc.",
   "pm_add_title": "Thêm tài khoản thanh toán",

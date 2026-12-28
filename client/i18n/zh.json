@@ -162,6 +162,7 @@
   "notif_enable_btn": "开启交易提醒",
   "notif_enabled": "交易提醒已开启",
   "notif_sound_chk": "交易与聊天更新时播放提示音",
+  "offers_cached": "显示的是上次加载的报价。",
   "offers_empty": "您还没有发布任何报价。",
   "pm_ack_chk": "我确认该姓名与我的支付账户一致，并理解保证金规则。",
   "pm_add_title": "添加收付款账户",

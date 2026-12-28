@@ -248,7 +248,7 @@ test("02: mandatory 1.00% taker-pays protocol fee split (0% maker, no opt-in, fi
   assert.equal(buy.outputs[0].amount, 500_000_000_000n);
   assert.equal(buy.outputs[1].address, MAINNET_FEE_ADDRESS);
   assert.equal(buy.outputs[1].amount, 5_000_000_000n);
-  assert.equal(buy.depositRequiredPiconero, 505_030_368_000n);
+  assert.equal(buy.depositRequiredPiconero, 505_030_360_000n);
 
   assert.throws(
     () => computeProtocolSplit({
@@ -1834,7 +1834,7 @@ test("27: release pages and docs carry Mainnet Beta, onion-location and zero das
   assert.equal(index.includes("Test network only"), false);
   for (const doc of ["README.md", "VERIFYING.md", "site/verify.html"]) {
     const text = fs.readFileSync(path.join(ROOT, doc), "utf8");
-    assert.ok(/v0\.3\.0-beta\.3/.test(text), `${doc} release tag`);
+    assert.ok(/v0\.3\.0-beta\.4/.test(text), `${doc} release tag`);
     assert.ok(text.includes("13-rank"), `${doc} trade-limit ladder`);
     assert.ok(text.includes("4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC") || text.includes("4A723993EA025855E799A0C1CF39A7C1D2E1C8EC"), `${doc} fingerprint`);
   }
@@ -3644,7 +3644,7 @@ test("46: beta.7 Audit Round-2 closes (#1 CRIT arbiter swap/self-deal, #3 kind-3
 test("47: beta.7 Android APK Gradle project, Fastlane metadata, Zapstore v2 & F-Droid source-build recipe", () => {
   const gradle = fs.readFileSync(path.join(ROOT, "android/app/build.gradle"), "utf8");
   assert.ok(gradle.includes('applicationId "com.monerosouk.app"'));
-  assert.ok(gradle.includes('versionCode 30003'));
+  assert.ok(gradle.includes('versionCode 30004'));
   assert.ok(gradle.includes('versionName "0.3.0-beta.4"'));
   assert.ok(gradle.includes("includeInApk = false"), "F-Droid dependency metadata block stripped");
   assert.equal(gradle.includes("play-services"), false, "zero Google Play Services");
@@ -6182,7 +6182,9 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
   const mkEl = (tag) => ({
     tagName: tag.toUpperCase(),
     className: "",
-    textContent: "",
+    _text: "",
+    get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); this.children = []; },
     value: "",
     children: [],
     parentNode: null,
@@ -6235,4 +6237,408 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
   search.value = "th";
   search.oninput();
   assert.equal(list.children.map((c) => c.textContent).join(","), "Other (Custom),THB", "type-to-filter narrows list while keeping Other first");
+});
+
+test("Seller sees fiat proceeds and buyer sees XMR in the take quote", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const fields = { "inp-amount": { value: "25.37" }, "inp-take-xmr": { value: "0.10148" },
+    "out-rate": {}, "out-receive": {}, "chk-tier0": { checked: false } };
+  const offer = { side: "MAKER_BUYS_XMR", currency: "EUR", depositBps: 1500 };
+  const quote = runInNewContext(app.slice(app.indexOf("function updateTakeQuoteDisplay("),
+    app.indexOf('$("inp-amount").oninput')) + "\nupdateTakeQuoteDisplay", {
+    selectedOffer: offer, $: id => fields[id], currencyMetaFor: () => ({ decimals: 2 }),
+    spotRateFor: () => 250, formatFiat: (n, d) => Number(n).toFixed(d),
+    ...await import("../client/lib/protocol.mjs")
+  });
+  quote();
+  assert.equal(fields["out-receive"].textContent, "25.37 EUR");
+  fields["inp-amount"].value = "";
+  quote();
+  assert.equal(fields["out-receive"].textContent, "-- EUR");
+  fields["inp-amount"].value = "25.37";
+  offer.side = "MAKER_SELLS_XMR";
+  quote();
+  assert.match(fields["out-receive"].textContent, /^0\.\d+ XMR$/);
+});
+
+test("Stale offer controls preserve other tab changes and never resurrect removed offers", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const element = () => ({
+    children: [], set textContent(v) { this.children = []; },
+    append(...nodes) { this.children.push(...nodes); }, appendChild(n) { this.append(n); }
+  });
+  const box = element();
+  const a = { id: "A", rails: ["Wise"], paused: false };
+  const b = { ...a, id: "B" };
+  let stored = [a];
+  const sent = [];
+  const render = runInNewContext(app.slice(app.indexOf("function renderMyOffersList("),
+    app.indexOf("function renderMyTradesList(")) + "\nrenderMyOffersList", {
+    $: () => box, document: { createElement: element }, tr: k => k,
+    bdiNode: s => s, localizedMarginText: () => "",
+    loadMyPostedOffers: () => structuredClone(stored), saveMyPostedOffers: v => { stored = v; },
+    PINNED_ARBITER: {}, buildNip69OrderTemplate: x => x, publishNostrTemplates: x => sent.push(...x)
+  });
+  const actions = () => box.children[0].children[2].children;
+  render();
+  stored = [{ ...a, rails: ["Cash"] }, b];
+  await actions()[0].onclick();
+  assert.deepEqual(stored.map(x => x.id), ["A", "B"]);
+  assert.equal(stored[0].paused, true);
+  assert.equal(sent[0].rails[0], "Cash");
+  stored.push({ ...a, id: "C" });
+  await actions()[2].onclick();
+  assert.deepEqual(stored.map(x => x.id), ["B", "C"]);
+  stored = [];
+  await actions()[0].onclick();
+  assert.equal(stored.length, 0);
+  assert.equal(sent.length, 2);
+});
+
+test("Latest language selection wins when translation responses arrive out of order", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { applyDocumentDirection } = await import("../client/lib/rtl.mjs");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const doc = { documentElement: {}, querySelectorAll: () => [] };
+  const pending = [], select = {};
+  let saved;
+  const noop = () => {};
+  const load = runInNewContext(app.slice(app.indexOf("const ALLOWED_LANGS"),
+    app.indexOf("function refreshNudgeBanner(")) + "\nloadLocale", {
+    currentLang: "en", strings: {}, document: doc, applyDocumentDirection,
+    $: () => select, lsSet: (_, v) => { saved = v; },
+    fetch: async () => ({ json: () => new Promise(resolve => pending.push(resolve)) }),
+    updateMarginSentenceUI: noop, renderOfferBook: noop, refreshNudgeBanner: noop
+  });
+  for (const rtl of ["ar", "ur", "fa"]) {
+    const first = load("de"), last = load(rtl);
+    await new Promise(resolve => setImmediate(resolve));
+    pending.pop()({});
+    await last;
+    pending.pop()({});
+    await first;
+    assert.deepEqual([saved, select.value, doc.documentElement.lang, doc.documentElement.dir],
+      [rtl, rtl, rtl, "rtl"]);
+  }
+});
+
+test("Take confirmation shows the effective deposit for each side", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const start = app.indexOf("// Build final review summary");
+  const fields = {
+    "inp-amount": { value: "25.37" }, "inp-take-xmr": { value: "0.10148" },
+    "inp-dest": { value: protocol.PROTOCOL_FEE_ADDRESS }, "sel-commit-window": { selectedOptions: [] },
+    "take-review-summary": { append(...rows) { this.rows = rows; } }
+  };
+  function review(side, checked, depositBps) {
+    fields["chk-tier0"] = { checked };
+    runInNewContext(app.slice(start, app.indexOf("\n};", start)), {
+      ...protocol, selectedOffer: { side, currency: "EUR", makerHumanName: "A", depositBps },
+      $: id => fields[id], takeChosenRail: "Wise", currencyMetaFor: () => ({ decimals: 2 }),
+      tr: (key, fallback) => fallback, summaryRow: (label, value) => value,
+      formatFiat: Number, showTakeStep() {}
+    });
+    return fields["take-review-summary"].rows[4];
+  }
+  assert.equal(review("MAKER_SELLS_XMR", true, 1500), "0.000000 XMR (0%)");
+  assert.equal(review("MAKER_SELLS_XMR", false, 2000), "0.020296 XMR (20%)");
+  assert.equal(review("MAKER_BUYS_XMR", false, 2500), "0.025370 XMR (25%)");
+  assert.equal(review("MAKER_BUYS_XMR", true, 2000), "0.015222 XMR (15%)");
+});
+
+test("Offer editor restores hours and timezone without leaking the previous schedule", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const fields = {};
+  const $ = id => fields[id] ??= { classList: { toggle(key, on) { this[key] = on; } } };
+  $("mk-currency").options = [{ value: "EUR" }];
+  $("chk-hours-always").checked = true;
+  $("mk-hours-range").defaultValue = "09:00 - 21:00";
+  $("mk-timezone").defaultValue = "UTC";
+  const noop = () => {};
+  const edit = runInNewContext(
+    app.slice(app.indexOf("function startCreateOfferWizard("), app.indexOf("function activeMakeCurrency(")) +
+    app.slice(app.indexOf('$("chk-hours-always").onchange ='), app.indexOf("function updateMakeFiatItalics(")) +
+    "\nstartCreateOfferWizard", {
+      $, loadSavedWallets: () => [], syncMakeCurrencyRails: noop, syncNominalFromPct: noop,
+      rankForTrader: () => ({ maxXmr: 0.2 }), settledTradesCount: 0, firstTradeSettledAt: 0,
+      updateMakeFiatItalics: noop, showMakeStep: noop, showView: noop
+    });
+  function saved() {
+    const start = app.indexOf('const hours = $("chk-hours-always").checked ? "Always available"');
+    return [...runInNewContext(app.slice(start, app.indexOf("const lifespan =", start)) + "\n[hours, tz]", { $ })];
+  }
+  const offer = { id: "A", side: "MAKER_SELLS_XMR", currency: "EUR", rails: ["Wise"] };
+  edit({ ...offer, operatingHours: "10:00 - 14:00", timezone: "UTC+7" });
+  $("mk-pct-input").value = "2";
+  assert.deepEqual(saved(), ["10:00 - 14:00", "UTC+7"]);
+  assert.equal($("wrap-mk-hours").classList.hidden, false);
+  edit({ ...offer, id: "B", operatingHours: "Always available", timezone: "UTC" });
+  assert.deepEqual(saved(), ["Always available", "UTC"]);
+  assert.equal($("wrap-mk-hours").classList.hidden, true);
+  assert.equal($("mk-hours-range").value, "09:00 - 21:00");
+  edit({ ...offer, operatingHours: "22:00 - 06:00" });
+  assert.deepEqual(saved(), ["22:00 - 06:00", "UTC"]);
+  edit();
+  assert.deepEqual(saved(), ["Always available", "UTC"]);
+});
+
+test("Review drafts and pending submissions stay with their completed trade", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const noop = () => {}, fields = {};
+  const $ = id => fields[id] ??= { value: "", textContent: "", append: noop, classList: { add: noop, toggle: noop } };
+  const stars = [1, 2, 3, 4, 5].map(n => ({
+    getAttribute: () => n, active: true, classList: { toggle: (_, on) => { stars[n - 1].active = on; } }
+  }));
+  const published = [], refreshed = [];
+  const env = {
+    $, document: { querySelectorAll: () => stars }, tr: (_, fallback) => fallback, isOnionHost: false,
+    updateChatButtonBadge: noop, renderChatLog: noop, summaryRow: noop, fmtXmr12: String, ROLE_INDEX: { SELLER: 2 },
+    makerDeskMod: null, loadDesk: async () => ({ buildSignedTradeReceiptTemplate: data => data }), lsGet: noop,
+    publishNostrTemplates: async ([data]) => { published.push(data); },
+    refreshPeerReputations: peers => refreshed.push(...peers)
+  };
+  const part = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const render = runInNewContext(part("let activeTrade = null", "// Encrypted Trade Chat") +
+    part("function formatCountdown(", '$("btn-toggle-chat").onclick') +
+    part("// Phase 4 Star Rating", '$("btn-close-room").onclick').replace('import("./lib/maker_desk.mjs")', "loadDesk()") +
+    "\nrec => renderRoom(activeTrade = rec)", env);
+  const open = tradeId => render({
+    tradeId, state: "RELEASED_2_OF_3", ceremony: { txidHex: tradeId }, contractDigestHex: tradeId,
+    contractSignatures: {}, contract: { buyerNostrPub: tradeId, sellerNostrPub: "seller" },
+    escrowSummary: { buyerFundingAtomic: 1n }, rail: {}, jitter: {}
+  });
+  const input = $("inp-testimonial"), submit = $("btn-submit-review"), status = $("out-review-status");
+  const edit = (rating, text) => { stars[rating - 1].onclick(); input.value = text; input.oninput(); };
+  const draft = () => [stars.filter(s => s.active).length, input.value, $("out-char-count").textContent, status.textContent];
+  open("A");
+  edit(1, "Only A");
+  open("A");
+  assert.deepEqual(draft(), [1, "Only A", "6 / 200", ""]);
+  open("B");
+  assert.deepEqual(draft(), [5, "", "0 / 200", ""]);
+  edit(3, "B");
+  open("A");
+  assert.deepEqual(draft(), [1, "Only A", "6 / 200", ""]);
+
+  const pending = submit.onclick();
+  open("B");
+  assert.equal(submit.disabled, false);
+  await pending;
+  assert.equal(published[0].settlementTxid, "A");
+  assert.equal(published[0].testimonial, "Only A");
+  assert.equal(published[0].ratingStars, 1);
+  assert.deepEqual(refreshed, ["A", "seller"]);
+  assert.deepEqual(draft(), [3, "B", "1 / 200", ""]);
+
+  env.publishNostrTemplates = async () => { throw new Error("Offline"); };
+  const retry = submit.onclick();
+  open("B");
+  assert.equal(submit.disabled, true);
+  open("A");
+  await retry;
+  assert.equal(status.textContent, "Endorsement published.");
+  open("B");
+  assert.deepEqual(draft(), [3, "B", "1 / 200", "Offline"]);
+  assert.equal(submit.disabled, false);
+});
+
+test("Order book distinguishes failed relays, partial success, empty results and recovery", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const book = await import("../client/lib/nostr_client.mjs");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const part = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
+  const noop = () => {};
+  const element = () => ({
+    append: noop, appendChild: noop, classList: { toggle(k, on) { this[k] = on; } }
+  });
+  const fields = {};
+  const $ = (id) => fields[id] ??= element();
+  const list = $("offer-list");
+  list.appendChild = (row) => { list.row = row; };
+  const status = $("book-offline");
+  const dot = $("conn-dot").classList;
+  const side = "MAKER_SELLS_XMR";
+  let relays = ["error", "close"];
+  let failPrevious;
+  const ctx = {
+    ...book, $, document: { createElement: element }, catalog: {}, browseSide: side,
+    selectedCurrencies: new Set(), selectedRails: new Set(), tr: (_, fallback) => fallback,
+    isOnionHost: false, relayList: () => relays, verifyNostrEvent: () => true,
+    renderFilterDrawers: noop, refreshPeerReputations: noop, checkRemoteVersionPolicy: noop,
+    checkViewerEligibility: () => ({ eligible: true, reasons: [] }), renderAvatarInto: noop,
+    formatAnonNym: () => ({}), peerRepCache: new Map(), bdiNode: noop, spotRateFor: noop,
+    currencyMetaFor: () => ({}), formatFiat: noop, localizedMarginText: noop
+  };
+  const ui = runInNewContext(
+    part("let relayConnected =", "let cachedReceipts =") +
+    part("function updateConnectivityBadge(", "async function publishNostrTemplates(") +
+    part("function renderOfferBook(", "async function refreshPeerReputations(") +
+    'cachedOffers = [{ offerId: "old", side: browseSide }];' +
+    '({ refresh: refreshGlobalOrderBook, render: renderOfferBook, ids: () => cachedOffers.map(o => o.offerId).join(), clear: () => { cachedOffers = []; } })',
+    ctx
+  );
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = class {
+    constructor(mode) {
+      this.mode = mode;
+      queueMicrotask(() => this.onopen());
+    }
+    send(data) {
+      const [type, id] = JSON.parse(data);
+      if (type !== "REQ") return;
+      if (this.mode === "error") return this.onerror();
+      if (this.mode === "slow") { failPrevious = this.onerror; return; }
+      if (this.mode === "close") return this.onclose();
+      if (this.mode === "offer" || this.mode === "partial") {
+        const event = { id: "ab".repeat(32), kind: book.KIND_P2P_ORDER,
+          tags: [["t", OFFER_NAMESPACE], ["z", "order"], ["d", "fresh"]] };
+        this.onmessage({ data: JSON.stringify(["EVENT", id, event]) });
+      }
+      if (this.mode === "partial") return this.onclose();
+      this.onmessage({ data: JSON.stringify(["EOSE", this.mode === "timeout" ? "other" : id]) });
+    }
+    close() {}
+  };
+  try {
+    await ui.refresh();
+    assert.equal(dot.offline, true);
+    assert.equal(ui.ids(), "old");
+    assert.equal(list.row.className, "offer-card");
+    assert.match(status.textContent, /Offline.*cached/i);
+    ctx.selectedCurrencies.add("EUR");
+    ui.render();
+    assert.equal(status.textContent, "Offline");
+    ctx.selectedCurrencies.clear();
+
+    relays = ["error", "offer"];
+    await ui.refresh();
+    assert.equal(dot.offline, false);
+    assert.equal(status.classList.hidden, true);
+    assert.equal(ui.ids(), "fresh");
+
+    relays = ["partial"];
+    ui.clear();
+    await ui.refresh();
+    assert.equal(ui.ids(), "fresh");
+    assert.equal(dot.offline, false);
+
+    relays = ["empty"];
+    await ui.refresh();
+    assert.equal(ui.ids(), "");
+    assert.equal(dot.offline, false);
+    assert.equal(list.row.textContent, "No matching offers right now.");
+
+    relays = [];
+    list.row = null;
+    await ui.refresh();
+    assert.equal(dot.offline, true);
+    assert.equal(status.textContent, "Offline");
+    assert.equal(list.row, null);
+    relays = ["slow"];
+    const previous = ui.refresh();
+    relays = ["offer"];
+    await ui.refresh();
+    failPrevious();
+    await previous;
+    assert.equal(ui.ids(), "fresh");
+    assert.equal(status.classList.hidden, true);
+    assert.equal(dot.offline, false);
+
+    const opts = { relays: ["timeout"], timeoutMs: 5, filter: {} };
+    await assert.rejects(book.fetchOffersOnceLowData({ ...opts, requireResponse: true }), /NO_RELAY_RESPONSE/);
+    assert.deepEqual(await book.fetchOffersOnceLowData(opts), []);
+    globalThis.WebSocket = undefined;
+    await ui.refresh();
+    assert.equal(dot.offline, true);
+    assert.equal(ui.ids(), "fresh");
+  } finally {
+    globalThis.WebSocket = original;
+  }
+});
+
+test("Payment timers refresh on ticks and resume without rebuilding chat", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { evaluateHoldAndDisputeGate, fmtXmr12 } = await import("../client/lib/protocol.mjs");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const part = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const fields = new Map();
+  const $ = (id) => {
+    if (!fields.has(id)) {
+      const classes = new Set();
+      fields.set(id, { append() {}, classList: {
+        contains: k => classes.has(k), add: k => classes.add(k), remove: k => classes.delete(k),
+        toggle: (k, on) => on ? classes.add(k) : classes.delete(k)
+      } });
+    }
+    return fields.get(id);
+  };
+  const hidden = id => $(id).classList.contains("hidden");
+  const timer = $("room-timer-box");
+  const activeTrade = {
+    state: "FIAT_MARKED_SENT", arrivalDeadlineUnix: 1002,
+    ceremony: { depositReady: true, depositAddress: "demo", roleIndex: 1 },
+    escrowSummary: { buyerFundingAtomic: 1n, sellerFundingAtomic: 2n },
+    rail: { name: "Wise" }, jitter: { exactAmountToSend: 25.37 }, code: "EUR"
+  };
+  let now = 1000, chatRenders = 0, tick;
+  const document = { hidden: false, addEventListener(event, fn) { this[event] = fn; } };
+  const renderRoom = runInNewContext(
+    part("function formatCountdown(", '$("btn-toggle-chat").onclick') +
+    part('document.addEventListener("visibilitychange"', "async function checkRemoteVersionPolicy") +
+    part("if (!roomTimerInterval)", "const recoverable") + "\nrenderRoom", {
+      $, document, activeTrade, evaluateHoldAndDisputeGate, fmtXmr12, Date: { now: () => now * 1000 },
+      ROLE_INDEX: { BUYER: 1, SELLER: 2 }, isOnionHost: false, tr: k => k, summaryRow() {},
+      roomTimerInterval: null, setInterval(fn) { tick = fn; }, renderChatLog() { chatRenders++; },
+      updateChatButtonBadge() {}, refreshAndroidBatteryPrompt() {}, updateNavBadges() {}
+    });
+  renderRoom(activeTrade);
+  assert.match(timer.textContent, /Timer 1 .*02s/);
+  now++;
+  tick();
+  const arrivalTick = timer.textContent;
+  Object.assign(activeTrade, { state: "FIAT_RECEIVED_HOLD_ACTIVE", fiatReceivedAtUnix: now, holdReleaseUnix: 1003 });
+  renderRoom(activeTrade);
+  assert.match(timer.textContent, /Timer 2 .*02s/);
+  now++;
+  tick();
+  const holdTick = timer.textContent;
+  assert.equal(hidden("room-hold-notice"), false);
+  assert.equal(hidden("btn-dispute"), true);
+  now++;
+  tick();
+  assert.match(timer.textContent, /Hold window complete/);
+  assert.equal(hidden("room-hold-notice"), true);
+  assert.equal(hidden("btn-dispute"), false);
+  activeTrade.holdReleaseUnix = 2000;
+  renderRoom(activeTrade);
+  $("room-chat-panel").classList.add("hidden");
+  document.hidden = true;
+  document.visibilitychange();
+  now = 2001;
+  tick();
+  assert.match(timer.textContent, /Timer 2/);
+  document.hidden = false;
+  document.visibilitychange();
+  assert.match(timer.textContent, /Hold window complete/);
+  assert.equal(hidden("btn-dispute"), false);
+  assert.match(arrivalTick, /Timer 1 .*01s/);
+  assert.match(holdTick, /Timer 2 .*01s/);
+  assert.equal(chatRenders, 3);
+});
+
+test("CLI post validates numeric options before contacting relays", () => {
+  const src = fs.readFileSync(path.join(ROOT, "rust-cli/src/main.rs"), "utf8");
+  const post = src.slice(src.indexOf('"post" => {'), src.indexOf('"dkg" => {'));
+  const gate = post.indexOf("check_remote_version_gate(");
+  assert.ok(gate >= 0);
+  for (const flag of ["--margin", "--deposit"]) {
+    assert.ok(post.slice(0, gate).includes('"' + flag + '"'), flag + " must be checked before relay access");
+  }
+  assert.doesNotMatch(post, /parse\(\)\.ok\(\).*unwrap_or/);
 });

@@ -162,6 +162,7 @@
   "notif_enable_btn": "Buksan ang Alerto sa Trade",
   "notif_enabled": "Aktibo ang mga alerto sa trade",
   "notif_sound_chk": "Magpatunog kapag may update sa trade at chat",
+  "offers_cached": "Ipinapakita ang mga dating na-load na alok.",
   "offers_empty": "Wala ka pang nailathalang alok.",
   "pm_ack_chk": "Kinukumpirma kong tugma ang pangalang ito sa payment account ko at nauunawaan ko ang patakaran sa deposito.",
   "pm_add_title": "Magdagdag ng Payment Account",

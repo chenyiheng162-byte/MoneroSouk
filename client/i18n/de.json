@@ -162,6 +162,7 @@
   "notif_enable_btn": "Handelsbenachrichtigungen aktivieren",
   "notif_enabled": "Handelsbenachrichtigungen aktiv",
   "notif_sound_chk": "Ton bei Handels- und Chat-Updates abspielen",
+  "offers_cached": "Zwischengespeicherte Angebote werden angezeigt.",
   "offers_empty": "Du hast noch keine Angebote veroffentlicht.",
   "pm_ack_chk": "Ich bestatige, dass dieser Name mit meinem Zahlungskonto ubereinstimmt, und verstehe die Kautionsregel.",
   "pm_add_title": "Zahlungskonto hinzufugen",

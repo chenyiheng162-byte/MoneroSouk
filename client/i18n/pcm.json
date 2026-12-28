@@ -162,6 +162,7 @@
   "notif_enable_btn": "Turn On Trade Alerts",
   "notif_enabled": "Trade alerts dey work",
   "notif_sound_chk": "Play sound when trade or chat message enter",
+  "offers_cached": "Na offers wey load before you dey see.",
   "offers_empty": "You never post any offer yet.",
   "pm_ack_chk": "I confirm say dis name match my bank or payment account and I sabi di deposit rule.",
   "pm_add_title": "Add Payment Account Info",
