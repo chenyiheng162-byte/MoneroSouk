@@ -6559,3 +6559,73 @@ test("Order book distinguishes failed relays, partial success, empty results and
     globalThis.WebSocket = original;
   }
 });
+
+test("Payment timers refresh on ticks and resume without rebuilding chat", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { evaluateHoldAndDisputeGate, fmtXmr12 } = await import("../client/lib/protocol.mjs");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const part = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const fields = new Map();
+  const $ = (id) => {
+    if (!fields.has(id)) {
+      const classes = new Set();
+      fields.set(id, { append() {}, classList: {
+        contains: k => classes.has(k), add: k => classes.add(k), remove: k => classes.delete(k),
+        toggle: (k, on) => on ? classes.add(k) : classes.delete(k)
+      } });
+    }
+    return fields.get(id);
+  };
+  const hidden = id => $(id).classList.contains("hidden");
+  const timer = $("room-timer-box");
+  const activeTrade = {
+    state: "FIAT_MARKED_SENT", arrivalDeadlineUnix: 1002,
+    ceremony: { depositReady: true, depositAddress: "demo", roleIndex: 1 },
+    escrowSummary: { buyerFundingAtomic: 1n, sellerFundingAtomic: 2n },
+    rail: { name: "Wise" }, jitter: { exactAmountToSend: 25.37 }, code: "EUR"
+  };
+  let now = 1000, chatRenders = 0, tick;
+  const document = { hidden: false, addEventListener(event, fn) { this[event] = fn; } };
+  const renderRoom = runInNewContext(
+    part("function formatCountdown(", '$("btn-toggle-chat").onclick') +
+    part('document.addEventListener("visibilitychange"', "async function checkRemoteVersionPolicy") +
+    part("if (!roomTimerInterval)", "const recoverable") + "\nrenderRoom", {
+      $, document, activeTrade, evaluateHoldAndDisputeGate, fmtXmr12, Date: { now: () => now * 1000 },
+      ROLE_INDEX: { BUYER: 1, SELLER: 2 }, isOnionHost: false, tr: k => k, summaryRow() {},
+      roomTimerInterval: null, setInterval(fn) { tick = fn; }, renderChatLog() { chatRenders++; },
+      updateChatButtonBadge() {}, refreshAndroidBatteryPrompt() {}, updateNavBadges() {}
+    });
+  renderRoom(activeTrade);
+  assert.match(timer.textContent, /Timer 1 .*02s/);
+  now++;
+  tick();
+  const arrivalTick = timer.textContent;
+  Object.assign(activeTrade, { state: "FIAT_RECEIVED_HOLD_ACTIVE", fiatReceivedAtUnix: now, holdReleaseUnix: 1003 });
+  renderRoom(activeTrade);
+  assert.match(timer.textContent, /Timer 2 .*02s/);
+  now++;
+  tick();
+  const holdTick = timer.textContent;
+  assert.equal(hidden("room-hold-notice"), false);
+  assert.equal(hidden("btn-dispute"), true);
+  now++;
+  tick();
+  assert.match(timer.textContent, /Hold window complete/);
+  assert.equal(hidden("room-hold-notice"), true);
+  assert.equal(hidden("btn-dispute"), false);
+  activeTrade.holdReleaseUnix = 2000;
+  renderRoom(activeTrade);
+  $("room-chat-panel").classList.add("hidden");
+  document.hidden = true;
+  document.visibilitychange();
+  now = 2001;
+  tick();
+  assert.match(timer.textContent, /Timer 2/);
+  document.hidden = false;
+  document.visibilitychange();
+  assert.match(timer.textContent, /Hold window complete/);
+  assert.equal(hidden("btn-dispute"), false);
+  assert.match(arrivalTick, /Timer 1 .*01s/);
+  assert.match(holdTick, /Timer 2 .*01s/);
+  assert.equal(chatRenders, 3);
+});

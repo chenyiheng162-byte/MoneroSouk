@@ -2301,6 +2301,12 @@ function formatCountdown(sec) {
   return `${m}m ${String(remS).padStart(2, "0")}s`;
 }
 
+function roomStepNumber(rec, dkgDone) {
+  if (rec.state === "RELEASED_2_OF_3" || rec.state === "REFUNDED_0_FEE") return 4;
+  if (!dkgDone) return 1;
+  return rec.state === "AWAITING_ONCHAIN_DEPOSIT" ? 2 : 3;
+}
+
 function updateLiveRoomTimers(rec = activeTrade) {
   if (!rec) return;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -2334,6 +2340,25 @@ function updateLiveRoomTimers(rec = activeTrade) {
       $("btn-abandon-unfunded")?.classList.toggle("hidden", Boolean(rec.depositTxid));
     }
   }
+  if (roomStepNumber(rec, dkgDone) === 3) {
+    const gate = evaluateHoldAndDisputeGate(rec, nowSec);
+    const tBox = $("room-timer-box");
+    let label;
+    if (!gate.fundsReceived) {
+      label = `Timer 1 (Funds Arrival Window): ${formatCountdown(gate.timer1RemainingSec)} remaining for seller to receive funds.`;
+    } else if (gate.holdActive) {
+      label = `Timer 2 (4-Day Hold Window): ${formatCountdown(gate.timer2RemainingSec)} remaining before hold ends.`;
+    } else {
+      label = "Hold window complete. Ready for release.";
+    }
+    if (tBox.textContent !== label) tBox.textContent = label;
+
+    const isSeller = rec.ceremony.roleIndex === ROLE_INDEX.SELLER;
+    $("room-hold-notice").classList.toggle("hidden", !gate.holdActive);
+    const canDispute = !rec.disputed && (isSeller ? (rec.state === "FIAT_MARKED_SENT" || gate.fundsReceived) : gate.buyerCanOpenNonReleaseDispute);
+    $("btn-dispute").classList.toggle("hidden", !canDispute);
+    return gate;
+  }
 }
 
 function renderRoom(rec) {
@@ -2342,15 +2367,8 @@ function renderRoom(rec) {
   const c = rec.ceremony || {};
   const es = rec.escrowSummary;
   const dkgDone = Boolean(c.depositReady && c.depositAddress);
-  const isClosed = rec.state === "RELEASED_2_OF_3" || rec.state === "REFUNDED_0_FEE";
-
-  const stepNum = isClosed
-    ? 4
-    : !dkgDone
-      ? 1
-      : rec.state === "AWAITING_ONCHAIN_DEPOSIT"
-        ? 2
-        : 3;
+  const stepNum = roomStepNumber(rec, dkgDone);
+  const isClosed = stepNum === 4;
 
   $("room-badge").textContent = `${stepNum} / 4`;
   for (let s = 1; s <= 4; s++) {
@@ -2386,7 +2404,7 @@ function renderRoom(rec) {
   if (rec.outboundPacket) {
     $("out-handshake").textContent = JSON.stringify(rec.outboundPacket, null, 2);
   }
-  updateLiveRoomTimers(rec);
+  const gate = updateLiveRoomTimers(rec);
   updateChatButtonBadge(rec);
 
   // Step 2: Lock Monero
@@ -2426,17 +2444,6 @@ function renderRoom(rec) {
       bBox.append(summaryRow("Account Details", myBkt.accountDetails));
     }
 
-    const nowSec = Math.floor(Date.now() / 1000);
-    const gate = evaluateHoldAndDisputeGate(rec, nowSec);
-    const tBox = $("room-timer-box");
-    if (!gate.fundsReceived) {
-      tBox.textContent = `Timer 1 (Funds Arrival Window): ${formatCountdown(gate.timer1RemainingSec)} remaining for seller to receive funds.`;
-    } else if (gate.holdActive) {
-      tBox.textContent = `Timer 2 (4-Day Hold Window): ${formatCountdown(gate.timer2RemainingSec)} remaining before hold ends.`;
-    } else {
-      tBox.textContent = "Hold window complete. Ready for release.";
-    }
-
     const isBuyer = c.roleIndex === ROLE_INDEX.BUYER;
     const isSeller = c.roleIndex === ROLE_INDEX.SELLER;
     const prePay = rec.state === "DEPOSIT_LOCKED_10_CONFS";
@@ -2451,23 +2458,15 @@ function renderRoom(rec) {
     const needNameChk = Boolean(rec.railTimingPolicy?.requiresNameMatch);
     $("wrap-name-match-guard").classList.toggle("hidden", !needNameChk);
 
-    const holdNote = $("room-hold-notice");
-    if (gate.holdActive) {
-      holdNote.textContent = isSeller
-        ? tr("room_hold_seller_warn")
-        : tr("room_hold_buyer_note");
-      holdNote.classList.remove("hidden");
-    } else {
-      holdNote.classList.add("hidden");
-    }
+    $("room-hold-notice").textContent = isSeller
+      ? tr("room_hold_seller_warn")
+      : tr("room_hold_buyer_note");
 
     const hasWinningRuling = Boolean(
       rec.disputed && rec.arbiterRuling && Array.isArray(rec.arbiterRuling.coalition)
       && rec.arbiterRuling.coalition.includes(rec.ceremony?.roleIndex)
     );
     $("btn-release").classList.toggle("hidden", !((isSeller && gate.fundsReceived) || hasWinningRuling));
-    const canDispute = !rec.disputed && (isSeller ? (rec.state === "FIAT_MARKED_SENT" || gate.fundsReceived) : gate.buyerCanOpenNonReleaseDispute);
-    $("btn-dispute").classList.toggle("hidden", !canDispute);
   }
 
   // Step 4: Complete & Endorsement
@@ -4205,9 +4204,12 @@ if ($("adv-relays")) {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     refreshAndroidBatteryPrompt();
-    if (activeTrade && !$("view-room")?.classList.contains("hidden") && !$("room-chat-panel")?.classList.contains("hidden")) {
-      activeTrade.unreadCount = 0;
-      updateNavBadges();
+    if (activeTrade && !$("view-room")?.classList.contains("hidden")) {
+      updateLiveRoomTimers(activeTrade);
+      if (!$("room-chat-panel")?.classList.contains("hidden")) {
+        activeTrade.unreadCount = 0;
+        updateNavBadges();
+      }
     }
   }
 });
@@ -4262,7 +4264,7 @@ async function bootApp() {
   void refreshGlobalOrderBook();
   if (!roomTimerInterval) {
     roomTimerInterval = setInterval(() => {
-      if (activeTrade && !$("view-room")?.classList.contains("hidden")) {
+      if (!document.hidden && activeTrade && !$("view-room")?.classList.contains("hidden")) {
         updateLiveRoomTimers(activeTrade);
       }
     }, 1000);
