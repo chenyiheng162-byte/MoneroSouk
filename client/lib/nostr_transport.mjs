@@ -127,6 +127,8 @@ export function buildNip69OrderTemplate({
   offerLifespanSec = 604800,
   arbiterPubHex,
   status = "pending",
+  clientVersion = "0.3.0-beta.3",
+  protocolVersion = 2,
   fee = "1.00% taker / 0% maker"
 }) {
   if (!offerId || !side || !currency) throw new Error("OFFER_MISSING_FIELDS");
@@ -156,6 +158,8 @@ export function buildNip69OrderTemplate({
     ["tier0", allowFirstBuyZeroDeposit ? "1" : "0"],
     ...(offerGroupId ? [["og", String(offerGroupId)]] : []),
     ["arbiter", String(arbiterPubHex || "")],
+    ["ver", String(clientVersion || "0.3.0-beta.3")],
+    ["pv", String(protocolVersion || 2)],
     ["fee", fee]
   ];
   return {
@@ -187,6 +191,8 @@ export function buildNip69OrderTemplate({
       offerLifespanSec: Math.max(300, Number(offerLifespanSec || 604800)),
       arbiterPubHex: String(arbiterPubHex || "").toLowerCase(),
       status: String(status || "pending"),
+      clientVersion: String(clientVersion || "0.3.0-beta.3").slice(0, 32),
+      protocolVersion: Number(protocolVersion || 2),
       fee
     })
   };

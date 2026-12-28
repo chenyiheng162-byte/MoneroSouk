@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none';">
 <title>MoneroSouk: buy and sell Monero directly with people</title>
 <meta name="description" content="MoneroSouk is a non-custodial peer-to-peer marketplace for buying and selling Monero with local payment methods. No account, no KYC, no company holding your coins.">
 <meta name="color-scheme" content="dark">
@@ -101,20 +103,13 @@
     <p class="lead">Every release tag, manifest, Android APK, and Linux binary is signed with GPG. Check the signatures locally before trading.</p>
     <p><a class="btn" href="/verify.html">Open the verification guide &rarr;</a></p>
   </section>
-
-
-  <section class="card" aria-labelledby="rank-ladder-heading" style="margin-top:1.5rem">
-    <h2 id="rank-ladder-heading">13-Rank Trade Limit Ladder</h2>
-    <p>New accounts start at <strong>0.20 XMR</strong> per trade and unlock higher limits automatically through verified settlements and account age. Every trade enforces the two-party bound <code>min(offerMax, makerCap, takerCap)</code>.</p>
-    <p><strong>Starter:</strong> 0.20 XMR (0 trades, 0d) · <strong>Bronze:</strong> 0.30 XMR (1 trade, 7d) · <strong>Iron:</strong> 0.40 XMR (2 trades, 14d) · <strong>Steel:</strong> 0.60 XMR (6 trades, 21d) · <strong>Obsidian:</strong> 0.80 XMR (8 trades, 28d) · <strong>Silver:</strong> 1.00 XMR (10 trades, 35d) · <strong>Gold:</strong> 2.00 XMR (20 trades, 42d) · <strong>Platinum:</strong> 3.00 XMR (30 trades, 56d) · <strong>Emerald:</strong> 4.00 XMR (40 trades, 84d) · <strong>Ruby:</strong> 5.00 XMR (50 trades, 112d) · <strong>Diamond:</strong> 7.50 XMR (75 trades, 175d) · <strong>Red Diamond:</strong> 10.00 XMR (100 trades, 364d) · <strong>Master:</strong> 25.00 XMR (250 trades, 525d) · <strong>Sultan:</strong> Unlimited (500 trades, 728d).</p>
-  </section>
 </main>
 
 <footer>
   <div class="wrap">
     <nav class="footer-nav" aria-label="Community and links">
       <a href="https://github.com/expatri0tic/MoneroSouk" rel="noopener">GITHUB</a>
-      <a href="https://matrix.to/#/#monerosouk:matrix.org" rel="noopener">MATRIX</a>
+      <a href="https://matrix.to/#/#general:monerosouk.com" rel="noopener">MATRIX</a>
       <span class="coming-soon">TELEGRAM (COMING SOON)</span>
       <span class="coming-soon">SIGNAL (COMING SOON)</span>
       <a href="https://expatriotic.me" rel="noopener">BLOG</a>

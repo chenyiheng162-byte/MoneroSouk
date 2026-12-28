@@ -566,6 +566,10 @@ export class MultiRoomTradeWatcher {
 
   async _handleInboxEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    const nowMs = Date.now();
+    this._inboxWindow = (this._inboxWindow || []).filter((t) => nowMs - t < 60000);
+    if (this._inboxWindow.length >= 24) return false;
+    this._inboxWindow.push(nowMs);
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const plain = await this.decryptInbox(ev.pubkey, ev.content);
@@ -622,6 +626,49 @@ export class MultiRoomTradeWatcher {
         }
         return true;
       }
+
+      const senderPub = String(ev.pubkey || "").toLowerCase();
+      const knownSenders = new Set(
+        [
+          rec.counterpartyPubHex,
+          rec.arbiterPubHex,
+          rec.contract?.buyerNostrPub,
+          rec.contract?.sellerNostrPub,
+          rec.contract?.arbiterNostrPub,
+          rec.contract?.buyerRoomPubHex,
+          rec.contract?.sellerRoomPubHex,
+          ...(Array.isArray(rec.ceremony?.peers) ? rec.ceremony.peers.map((p) => p?.roomPubHex) : [])
+        ]
+          .map((x) => String(x || "").toLowerCase())
+          .filter((x) => /^[0-9a-f]{64}$/.test(x) && x !== String(rec.localRoomPubHex || "").toLowerCase())
+      );
+      let packetAuthed = knownSenders.has(senderPub);
+      if (!packetAuthed && parsed.format === "monerosouk-contract-signed-v1" && !rec.awaitingMakerAccept && parsed.contract && parsed.signatures) {
+        const { canonicalAnyTradeContract, anyTradeContractDigestHex } = await import("./protocol.mjs");
+        const canon = canonicalAnyTradeContract(parsed.contract);
+        const localRole = Number(rec.ceremony?.roleIndex || rec.roleIndex || 0);
+        if (localRole === 1 || localRole === 2) {
+          const peerKey = localRole === 1 ? "seller" : "buyer";
+          const peerPub = localRole === 1 ? canon.sellerNostrPub : canon.buyerNostrPub;
+          const expectedPeer = String(rec.counterpartyPubHex || "").toLowerCase();
+          const sigHex = String(parsed.signatures[peerKey] || "").toLowerCase();
+          if ((!expectedPeer || peerPub === expectedPeer) && /^[0-9a-f]{128}$/.test(sigHex)) {
+            const dHex = await anyTradeContractDigestHex(canon);
+            const ok = await this.signer("BIP340_VERIFY", { pubHex: peerPub, msgHex: dHex, sigHex });
+            packetAuthed = Boolean(ok && ok.valid);
+          }
+        }
+      } else if (!packetAuthed && parsed.format === "monerosouk-trade-decline-v1" && /^[0-9a-f]{64}$/i.test(rec.counterpartyPubHex || "")) {
+        const sigHex = String(parsed.sigHex || "").toLowerCase();
+        if (String(parsed.tradeId || "") === String(rec.tradeId || "") && /^[0-9a-f]{128}$/.test(sigHex)) {
+          const bodyStr = JSON.stringify({ format: "monerosouk-trade-decline-v1", tradeId: rec.tradeId, declinedAt: Number(parsed.declinedAt || 0) });
+          const dBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyStr)));
+          const msgHex = Array.from(dBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+          const ok = await this.signer("BIP340_VERIFY", { pubHex: String(rec.counterpartyPubHex).toLowerCase(), msgHex, sigHex });
+          packetAuthed = Boolean(ok && ok.valid);
+        }
+      }
+      if (!packetAuthed) return false;
 
       if (typeof this.onRoomPacket === "function") {
         await this.onRoomPacket(rec, parsed, ev);

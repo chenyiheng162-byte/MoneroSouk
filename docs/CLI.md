@@ -2,7 +2,7 @@
 
 `monerosouk` is a standalone compiled Rust terminal client for people who prefer trading with zero browser surface and zero JavaScript. It embeds the same 2-of-3 threshold signer (`rust-signer`) used by the Android app and web bundle, routes WebSockets and DNS remotely over Tor SOCKS5, and guides you through one step at a time when you run `monerosouk wizard`.
 
-Mainnet Beta (`v0.3.0-beta.2`) is unaudited and uses the 13-rank trade-limit ladder from 0.20 XMR starter to Sultan unlimited.
+Mainnet Beta (`v0.3.0-beta.3`) is unaudited and uses the 13-rank trade-limit ladder from 0.20 XMR starter to Sultan unlimited.
 
 ### Download and GPG Verification
 
@@ -20,7 +20,7 @@ Verify `SHA256SUMS-RELEASE.txt.asc` against `SHA256SUMS-RELEASE.txt` from GitHub
 ```bash
 gpg --verify SHA256SUMS-RELEASE.txt.asc SHA256SUMS-RELEASE.txt
 sha256sum -c --ignore-missing SHA256SUMS-RELEASE.txt
-sudo install -m 0755 monerosouk-v0.3.0-beta.2-linux-x86_64 /usr/local/bin/monerosouk
+sudo install -m 0755 monerosouk-v0.3.0-beta.3-linux-x86_64 /usr/local/bin/monerosouk
 
 ```
 
@@ -29,7 +29,7 @@ To compile from source instead, verify the signed Git tag and build with Cargo:
 ```bash
 git clone https://github.com/expatri0tic/MoneroSouk.git
 cd MoneroSouk
-git tag -v v0.3.0-beta.2
+git tag -v v0.3.0-beta.3
 cargo build --manifest-path rust-cli/Cargo.toml --release --bin monerosouk
 
 ```
@@ -126,7 +126,7 @@ monerosouk --tor 127.0.0.1:9050 escrow-sign \
 
 ### 13-Rank Trade Limit Ladder
 
-Every trade enforces the two-party rank bound `min(offerMax, makerCap, takerCap)` based on each trader's verified fee-anchored settlement count and active days since their first settled trade:
+Every trade is bounded by the offer maximum and the lower unlocked rank limit of the two traders based on each trader's verified fee-anchored settlement count and active days since their first settled trade:
 
 | Rank | Min Verified Trades | Min Active Days | Visual Sublevels | Max Per Trade |
 |---|---:|---:|---:|---:|

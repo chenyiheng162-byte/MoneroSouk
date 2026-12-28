@@ -12,6 +12,167 @@ import { DEFAULT_SENTINEL_PUBKEY, KIND_TRADE_RECEIPT } from "./nostr_client.mjs"
 import { getLookupPoolInfo, fetchTransactions } from "./chain_sync.mjs";
 import { confirmationsForHeight } from "./monero_scan.mjs";
 
+import {
+  sha256 as edSha256,
+  bytesToHex as edBytesToHex,
+  hexToBytes as edHexToBytes,
+  utf8Bytes as edUtf8Bytes,
+  ed25519ScalarToPoint,
+  ed25519ScalarReduce,
+  ed25519PointScalarMul,
+  ed25519PointAdd
+} from "./ed25519.mjs";
+import { extractTxPublicKeys } from "./monero_scan.mjs";
+
+const ED25519_L = 7237005577332262213973186563042994240857116359379907606001950938285454250989n;
+
+function bytesToLeBigInt(b) {
+  let v = 0n;
+  for (let i = b.length - 1; i >= 0; i--) v = (v << 8n) | BigInt(b[i]);
+  return v;
+}
+
+function leBigIntToBytes32(n) {
+  const out = new Uint8Array(32);
+  let x = ((n % ED25519_L) + ED25519_L) % ED25519_L;
+  for (let i = 0; i < 32; i++) {
+    out[i] = Number(x & 0xffn);
+    x >>= 8n;
+  }
+  return out;
+}
+
+function concatBytes(...arrs) {
+  const len = arrs.reduce((s, a) => s + a.length, 0);
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const a of arrs) { out.set(a, off); off += a.length; }
+  return out;
+}
+
+export function extractTxPubkeysFromRawTxHex(txHex) {
+  if (typeof txHex !== "string" || txHex.length < 80 || txHex.length % 2 !== 0) return [];
+  const buf = edHexToBytes(txHex);
+  let off = 0;
+  const readVarint = () => {
+    let val = 0n;
+    let shift = 0n;
+    while (off < buf.length) {
+      const b = buf[off++];
+      val |= BigInt(b & 0x7f) << shift;
+      if ((b & 0x80) === 0) return Number(val);
+      shift += 7n;
+      if (shift > 63n) throw new Error("BAD_TX_VARINT");
+    }
+    throw new Error("TRUNCATED_TX_VARINT");
+  };
+  const ver = readVarint();
+  if (ver < 1 || ver > 2) return [];
+  readVarint();
+  const vinLen = readVarint();
+  for (let i = 0; i < vinLen; i++) {
+    const tag = buf[off++];
+    if (tag === 0xff) {
+      readVarint();
+    } else if (tag === 0x02) {
+      readVarint();
+      const nOff = readVarint();
+      for (let j = 0; j < nOff; j++) readVarint();
+      off += 32;
+    } else {
+      return [];
+    }
+  }
+  const voutLen = readVarint();
+  for (let i = 0; i < voutLen; i++) {
+    readVarint();
+    const outTag = buf[off++];
+    if (outTag === 0x02) off += 32;
+    else if (outTag === 0x03) off += 33;
+    else return [];
+  }
+  const extraLen = readVarint();
+  if (extraLen <= 0 || off + extraLen > buf.length) return [];
+  const { primary, additional } = extractTxPublicKeys(buf.subarray(off, off + extraLen));
+  return [primary, ...(additional || [])].filter(Boolean).map((u) => edBytesToHex(u).toLowerCase());
+}
+
+function txClaimMessageBytes({ settlementTxid, contractDigestHex, buyerNostrPub, sellerNostrPub }) {
+  return edUtf8Bytes(
+    `monerosouk-tx-claim-v1|${String(settlementTxid).toLowerCase()}|${String(contractDigestHex).toLowerCase()}|${String(buyerNostrPub).toLowerCase()}|${String(sellerNostrPub).toLowerCase()}`
+  );
+}
+
+export async function createTxClaimProofHex({
+  txKeys = [],
+  txHex,
+  feeTxKeyHex = "",
+  settlementTxid,
+  contractDigestHex,
+  buyerNostrPub,
+  sellerNostrPub
+}) {
+  const onChainPubs = new Set(extractTxPubkeysFromRawTxHex(txHex).map((p) => p.toLowerCase()));
+  if (!onChainPubs.size) return null;
+  const cleanFee = String(feeTxKeyHex || "").toLowerCase();
+  let chosenScalar = null;
+  let chosenPub = null;
+  for (const rawKey of txKeys || []) {
+    const kHex = String(rawKey || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(kHex) || kHex === cleanFee) continue;
+    const sc = edHexToBytes(kHex);
+    if (bytesToLeBigInt(sc) <= 0n || bytesToLeBigInt(sc) >= ED25519_L) continue;
+    const pub = edBytesToHex(ed25519ScalarToPoint(sc)).toLowerCase();
+    if (onChainPubs.has(pub)) {
+      chosenScalar = sc;
+      chosenPub = edHexToBytes(pub);
+      break;
+    }
+  }
+  if (!chosenScalar || !chosenPub) return null;
+  const msg = txClaimMessageBytes({ settlementTxid, contractDigestHex, buyerNostrPub, sellerNostrPub });
+  const kBytes = ed25519ScalarReduce(await edSha256(concatBytes(edUtf8Bytes("msouk-txclaim-nonce"), chosenScalar, msg)));
+  const K = ed25519ScalarToPoint(kBytes);
+  const cBytes = ed25519ScalarReduce(await edSha256(concatBytes(edUtf8Bytes("msouk-txclaim-chal"), K, chosenPub, msg)));
+  const sInt = (bytesToLeBigInt(kBytes) + bytesToLeBigInt(cBytes) * bytesToLeBigInt(chosenScalar)) % ED25519_L;
+  const sBytes = leBigIntToBytes32(sInt);
+  return edBytesToHex(concatBytes(chosenPub, K, sBytes));
+}
+
+export async function verifyTxClaimProofHex({
+  txClaimProofHex,
+  onChainPubkeys = [],
+  feeTxKeyHex = "",
+  settlementTxid,
+  contractDigestHex,
+  buyerNostrPub,
+  sellerNostrPub
+}) {
+  const clean = String(txClaimProofHex || "").toLowerCase();
+  if (!/^[0-9a-f]{192}$/.test(clean)) return false;
+  const pubHex = clean.slice(0, 64);
+  const allowed = new Set((onChainPubkeys || []).map((p) => String(p).toLowerCase()));
+  if (!allowed.has(pubHex)) return false;
+  if (/^[0-9a-f]{64}$/.test(String(feeTxKeyHex || ""))) {
+    const feeBasePub = edBytesToHex(ed25519ScalarToPoint(edHexToBytes(String(feeTxKeyHex).toLowerCase()))).toLowerCase();
+    if (pubHex === feeBasePub) return false;
+  }
+  const raw = edHexToBytes(clean);
+  const R = raw.subarray(0, 32);
+  const K = raw.subarray(32, 64);
+  const s = raw.subarray(64, 96);
+  const sInt = bytesToLeBigInt(s);
+  if (sInt <= 0n || sInt >= ED25519_L) return false;
+  try {
+    const msg = txClaimMessageBytes({ settlementTxid, contractDigestHex, buyerNostrPub, sellerNostrPub });
+    const cBytes = ed25519ScalarReduce(await edSha256(concatBytes(edUtf8Bytes("msouk-txclaim-chal"), K, R, msg)));
+    const lhs = edBytesToHex(ed25519ScalarToPoint(s));
+    const rhs = edBytesToHex(ed25519PointAdd(K, ed25519PointScalarMul(R, cBytes)));
+    return lhs === rhs;
+  } catch {
+    return false;
+  }
+}
 export const MAX_TESTIMONIAL_CHARS = 200;
 
 export function sanitizeTestimonialText(rawText) {
@@ -245,6 +406,7 @@ export function buildSignedTradeReceiptTemplate({
   principalAtomic,
   settlementTxid,
   feeTxKeyHex = null,
+  txClaimProofHex = null,
   currency = null,
   makerSide = null,
   turnSec = null,
@@ -252,6 +414,8 @@ export function buildSignedTradeReceiptTemplate({
   usedOnion = false,
   isBeta = true,
   disputed = false,
+  arbiterRuling = null,
+  contract = null,
   ratingStars = null,
   testimonial = "",
   makerReplySec = null
@@ -329,11 +493,19 @@ export function buildSignedTradeReceiptTemplate({
     principalAtomic: principal.toString(),
     settlementTxid: txid,
     disputed: Boolean(disputed),
+    ...(disputed && arbiterRuling ? { arbiterRuling, ...(contract ? { contract } : {}) } : {}),
     ratingStars: stars,
     testimonial: cleanNote,
     makerReplySec: replySec
   };
+  let cleanClaimProof = null;
+  if (txClaimProofHex != null && String(txClaimProofHex).trim() !== "") {
+    const cp = String(txClaimProofHex).trim().toLowerCase();
+    if (!/^[0-9a-f]{192}$/.test(cp)) throw new Error("RECEIPT_BAD_TX_CLAIM_PROOF");
+    cleanClaimProof = cp;
+  }
   if (cleanFeeKey) payload.feeTxKeyHex = cleanFeeKey;
+  if (cleanClaimProof) payload.txClaimProofHex = cleanClaimProof;
   if (cleanCur) payload.currency = cleanCur;
   if (cleanSide) payload.makerSide = cleanSide;
   if (cleanTurnSec != null) payload.turnSec = cleanTurnSec;
@@ -433,12 +605,16 @@ export async function verifyFeeProofsForReceipts({
     const sOk = await signer("BIP340_VERIFY", { pubHex: sellerPub, msgHex: digestHex, sigHex: sellerSig });
     if (!sOk || !sOk.valid) continue;
 
-    let set = candidatesByTxid.get(txid);
-    if (!set) {
-      set = new Set();
-      candidatesByTxid.set(txid, set);
+    const claimProof = String(body.txClaimProofHex || "").toLowerCase();
+    if (!/^[0-9a-f]{192}$/.test(claimProof)) continue;
+    let mapByDigest = candidatesByTxid.get(txid);
+    if (!mapByDigest) {
+      mapByDigest = new Map();
+      candidatesByTxid.set(txid, mapByDigest);
     }
-    if (set.size < 4) set.add(feeKey);
+    if (!mapByDigest.has(digestHex) && mapByDigest.size < 8) {
+      mapByDigest.set(digestHex, { feeKey, claimProof, digestHex, buyerPub, sellerPub });
+    }
   }
 
   if (candidatesByTxid.size === 0 || !Array.isArray(lookupNodes) || lookupNodes.length < 2) {
@@ -494,12 +670,24 @@ export async function verifyFeeProofsForReceipts({
     }
     const blockTimestamp = timestamps.length ? Math.max(...timestamps) : 0;
 
-    const feeKeys = candidatesByTxid.get(wantTxid);
-    for (const feeTxKeyHex of feeKeys) {
+    const onChainPubkeys = extractTxPubkeysFromRawTxHex(txHex);
+    if (!onChainPubkeys.length) continue;
+    const candEntries = candidatesByTxid.get(wantTxid);
+    for (const cand of candEntries.values()) {
       try {
+        const claimOk = await verifyTxClaimProofHex({
+          txClaimProofHex: cand.claimProof,
+          onChainPubkeys,
+          feeTxKeyHex: cand.feeKey,
+          settlementTxid: wantTxid,
+          contractDigestHex: cand.digestHex,
+          buyerNostrPub: cand.buyerPub,
+          sellerNostrPub: cand.sellerPub
+        });
+        if (!claimOk) continue;
         const verified = await signer("VERIFY_FEE_OUTPUT", {
           txHex,
-          feeTxKeyHex,
+          feeTxKeyHex: cand.feeKey,
           feeAddress: MAINNET_FEE_ADDRESS
         });
         if (!verified || String(verified.txidHex || "").toLowerCase() !== wantTxid) continue;
@@ -516,7 +704,12 @@ export async function verifyFeeProofsForReceipts({
           exclusive: Boolean(verified.exclusive),
           confirmations: confs,
           blockHeight,
-          blockTimestamp
+          blockTimestamp,
+          onChainPubkeys,
+          feeTxKeyHex: cand.feeKey,
+          contractDigestHex: cand.digestHex,
+          buyerNostrPub: cand.buyerPub,
+          sellerNostrPub: cand.sellerPub
         });
         break;
       } catch (_) {}
@@ -608,6 +801,67 @@ export async function evaluateFeeAnchoredReputation({
     const usedOnion = body.usedOnion === true;
     const isBeta = body.isBeta !== false;
 
+    const __boundProof = confirmedFeeProofs instanceof Map ? confirmedFeeProofs.get(txid) : null;
+    if (
+      !__boundProof
+      || !__boundProof.contractDigestHex
+      || !__boundProof.buyerNostrPub
+      || !__boundProof.sellerNostrPub
+      || String(__boundProof.contractDigestHex).toLowerCase() !== digestHex
+      || String(__boundProof.buyerNostrPub).toLowerCase() !== buyerPub
+      || String(__boundProof.sellerNostrPub).toLowerCase() !== sellerPub
+    ) {
+      continue;
+    }
+    if (Array.isArray(__boundProof.onChainPubkeys) && __boundProof.onChainPubkeys.length) {
+      const __claimOk = await verifyTxClaimProofHex({
+        txClaimProofHex: body.txClaimProofHex,
+        onChainPubkeys: __boundProof.onChainPubkeys,
+        feeTxKeyHex: __boundProof.feeTxKeyHex || body.feeTxKeyHex || "",
+        settlementTxid: txid,
+        contractDigestHex: digestHex,
+        buyerNostrPub: buyerPub,
+        sellerNostrPub: sellerPub
+      });
+      if (!__claimOk) continue;
+    }
+    const disputedAuthors = new Set(body.disputed === true ? [authorPub] : []);
+    let rulingAttested = false;
+    if (
+      body.disputed === true
+      && body.arbiterRuling && typeof body.arbiterRuling === "object"
+      && body.contract && typeof body.contract === "object"
+    ) {
+      try {
+        const [{ canonicalAnyTradeContract, anyTradeContractDigestHex }, { verifyArbiterRuling }] = await Promise.all([
+          import("./protocol.mjs"),
+          import("./arbiter_desk.mjs")
+        ]);
+        const canonContract = canonicalAnyTradeContract(body.contract);
+        const calcDigest = await anyTradeContractDigestHex(canonContract);
+        if (
+          calcDigest === digestHex
+          && canonContract.buyerNostrPub === buyerPub
+          && canonContract.sellerNostrPub === sellerPub
+          && canonContract.arbiterNostrPub !== buyerPub
+          && canonContract.arbiterNostrPub !== sellerPub
+        ) {
+          await verifyArbiterRuling({
+            ruling: body.arbiterRuling,
+            contract: canonContract,
+            contractDigestHex: digestHex,
+            groupPubHex: null,
+            depositAddress: null,
+            depositInputsHex: null,
+            signer
+          });
+          rulingAttested = true;
+        }
+      } catch (_) {
+        rulingAttested = false;
+      }
+    }
+
     if (!settledByTxid.has(txid)) {
       globalSeenContracts.set(digestHex, txid);
       settledByTxid.set(txid, {
@@ -616,7 +870,9 @@ export async function evaluateFeeAnchoredReputation({
         buyerPub,
         sellerPub,
         principal,
-        disputed: body.disputed === true,
+        disputedAuthors,
+        rulingAttested,
+        disputed: rulingAttested,
         createdAt: evTs,
         settledAt: blockTs > 0 ? blockTs : evTs,
         currency,
@@ -626,7 +882,12 @@ export async function evaluateFeeAnchoredReputation({
       });
     } else {
       const prev = settledByTxid.get(txid);
-      if (body.disputed === true) prev.disputed = true;
+      if (body.disputed === true) prev.disputedAuthors.add(authorPub);
+      if (rulingAttested) prev.rulingAttested = true;
+      prev.disputed = Boolean(
+        prev.rulingAttested
+        || (prev.disputedAuthors.has(prev.buyerPub) && prev.disputedAuthors.has(prev.sellerPub))
+      );
       if (!prev.currency && currency) prev.currency = currency;
       if (prev.turnSec == null && turnSec != null) prev.turnSec = turnSec;
       if (usedOnion) prev.usedOnion = true;

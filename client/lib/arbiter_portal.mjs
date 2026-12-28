@@ -7,6 +7,8 @@ import {
   ACTIVE_ARBITER_LIST_D,
   ARBITER_VOUCH_BADGE,
   OFFER_NAMESPACE,
+  APP_CLIENT_VERSION,
+  buildVersionPolicyTemplate,
   parseArbiterProfileEvent,
   parseActiveArbiterList,
   filterVouchedArbiters
@@ -180,30 +182,67 @@ async function signAndPublish(signer, relayClient, template) {
   return { event, relaysSent: res.relaysSent, relaysTotal: res.relaysTotal };
 }
 
+async function fetchLatestOwnerArbiterList(relayClient, verifyEvent = null) {
+  if (!relayClient || typeof relayClient.queryOnce !== "function") return null;
+  if (typeof verifyEvent !== "function") throw new Error("VERIFY_EVENT_REQUIRED");
+  const maxTs = Math.floor(Date.now() / 1000) + 600;
+  const lists = await relayClient.queryOnce({
+    filter: { authors: [OWNER_PUBKEY], kinds: [30008], limit: 20 },
+    timeoutMs: 2500,
+    verifyEvent
+  });
+  const valid = [];
+  for (const ev of lists || []) {
+    if (!ev || String(ev.pubkey || "").toLowerCase() !== OWNER_PUBKEY) continue;
+    if (Number(ev.created_at || 0) > maxTs) continue;
+    if (typeof verifyEvent === "function" && !(await verifyEvent(ev))) continue;
+    const parsed = parseActiveArbiterList(ev);
+    if (parsed) valid.push(parsed);
+  }
+  valid.sort((a, b) => b.createdAt - a.createdAt);
+  return { found: valid.length > 0, arbiters: valid[0]?.arbiters || [] };
+}
+
 export async function approveArbiterApplication({
   applicantPubHex,
   profileEventId = null,
   ownerSigner,
   relayClient,
-  activePubkeys = []
+  activePubkeys = [],
+  verifyEvent = null,
+  allowEmptyBootstrap = false
 }) {
   if (!ownerSigner || String(ownerSigner.pubkey || "").toLowerCase() !== OWNER_PUBKEY) {
     throw new Error("NOT_BOOTSTRAP_OWNER");
   }
   const applicant = String(applicantPubHex || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(applicant)) throw new Error("BAD_APPLICANT_PUBKEY");
-  const next = uniquePubkeys([...activePubkeys, applicant]);
+  const snap = await fetchLatestOwnerArbiterList(relayClient, verifyEvent);
+  if (snap && !snap.found && !activePubkeys.length && !allowEmptyBootstrap) {
+    throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
+  }
+  const mergedBase = [...(snap ? snap.arbiters : []), ...activePubkeys];
+  const next = uniquePubkeys([...mergedBase, applicant]);
   const award = await signAndPublish(ownerSigner, relayClient, buildArbiterVouchAwardTemplate({ applicantPubHex: applicant, profileEventId }));
   const list = await signAndPublish(ownerSigner, relayClient, buildActiveArbiterListTemplate({ pubkeys: next }));
   return { awardEvent: award.event, listEvent: list.event, activePubkeys: next, relaysSent: Math.min(award.relaysSent, list.relaysSent) };
 }
 
-export async function revokeArbiter({ applicantPubHex, ownerSigner, relayClient, activePubkeys = [] }) {
+export async function revokeArbiter({
+  applicantPubHex,
+  ownerSigner,
+  relayClient,
+  activePubkeys = [],
+  verifyEvent = null
+}) {
   if (!ownerSigner || String(ownerSigner.pubkey || "").toLowerCase() !== OWNER_PUBKEY) {
     throw new Error("NOT_BOOTSTRAP_OWNER");
   }
   const applicant = String(applicantPubHex || "").toLowerCase();
-  const next = uniquePubkeys(activePubkeys).filter((p) => p !== applicant);
+  const snap = await fetchLatestOwnerArbiterList(relayClient, verifyEvent);
+  const mergedBase = uniquePubkeys([...(snap ? snap.arbiters : []), ...activePubkeys]);
+  if ((snap && !snap.found && !activePubkeys.length) || !mergedBase.length) throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
+  const next = mergedBase.filter((p) => p !== applicant);
   const list = await signAndPublish(ownerSigner, relayClient, buildActiveArbiterListTemplate({ pubkeys: next }));
   return { listEvent: list.event, activePubkeys: next, relaysSent: list.relaysSent };
 }
@@ -430,8 +469,11 @@ async function loadOwnerData(ctx) {
     }
     portalState.ownerApps = incoming;
     portalState.ownerLoaded = true;
+    portalState.ownerListVerified = parsedLists.length > 0;
+    portalState.ownerError = parsedLists.length > 0 ? "" : "No kind:30008 list on relays";
   } catch (err) {
-    portalState.ownerLoaded = true;
+    portalState.ownerLoaded = false;
+    portalState.ownerListVerified = false;
     portalState.ownerError = String(err && err.message ? err.message : err);
   } finally {
     if (rc) rc.close();
@@ -455,6 +497,7 @@ function ownerPanel(ctx) {
           class: "btn-primary small", type: "button",
           onclick: async () => {
             try {
+              if (!portalState.ownerListVerified) throw new Error("Active arbiter list not verified from relays yet.");
               const rc = makeRelayClient(ctx);
               try {
                 const res = await approveArbiterApplication({
@@ -462,7 +505,8 @@ function ownerPanel(ctx) {
                   profileEventId: packet.profileEventId || null,
                   ownerSigner: portalState.signer,
                   relayClient: rc,
-                  activePubkeys: portalState.activePubkeys
+                  activePubkeys: portalState.activePubkeys,
+                  verifyEvent: ctx.verifyEvent
                 });
                 portalState.activePubkeys = res.activePubkeys;
                 setNotice(`Approved ${packet.handle}: ${res.awardEvent.id.slice(0, 12)}... / list ${res.listEvent.id.slice(0, 12)}...`);
@@ -475,13 +519,15 @@ function ownerPanel(ctx) {
         class: "btn-ghost small", type: "button",
         onclick: async () => {
           try {
+            if (!portalState.ownerListVerified) throw new Error("Active arbiter list not verified from relays yet.");
             const rc = makeRelayClient(ctx);
             try {
               const res = await revokeArbiter({
                 applicantPubHex: packet.applicantPubkey,
                 ownerSigner: portalState.signer,
                 relayClient: rc,
-                activePubkeys: portalState.activePubkeys
+                activePubkeys: portalState.activePubkeys,
+                verifyEvent: ctx.verifyEvent
               });
               portalState.activePubkeys = res.activePubkeys;
               setNotice(`Revoked ${packet.handle}: list ${res.listEvent.id.slice(0, 12)}...`);
@@ -508,7 +554,41 @@ function ownerPanel(ctx) {
           setNotice(`Application loaded: ${packet.handle}`);
         } catch (err) { setNotice(`Packet parse failed: ${String(err && err.message ? err.message : err)}`); }
       }
-    }, tr("arbiter_load_packet", "Load Application Packet"))
+    }, tr("arbiter_load_packet", "Load Application Packet")),
+    (() => {
+      const latestInp = el("input", { type: "text", dir: "ltr", value: APP_CLIENT_VERSION, placeholder: "0.3.0-beta.3" });
+      const minInp = el("input", { type: "text", dir: "ltr", value: APP_CLIENT_VERSION, placeholder: "0.3.0-beta.3" });
+      const msgInp = el("input", { type: "text", maxlength: "240", placeholder: "Update notice or critical bug warning..." });
+      const haltChk = el("input", { type: "checkbox" });
+      return el("div", { class: "portal-app" },
+        el("strong", { text: "Version Policy Gate" }),
+        field("Latest Version", latestInp),
+        field("Min Allowed Version", minInp),
+        field("Banner Message", msgInp),
+        el("label", { class: "fld" }, haltChk, el("span", { text: "Pause new trades" })),
+        el("button", {
+          class: "btn-primary small",
+          type: "button",
+          onclick: async () => {
+            try {
+              const tpl = buildVersionPolicyTemplate({
+                latestVersion: latestInp.value.trim(),
+                minAllowedVersion: minInp.value.trim(),
+                haltNewTrades: haltChk.checked,
+                alertText: msgInp.value.trim()
+              });
+              const rc = makeRelayClient(ctx);
+              try {
+                const res = await signAndPublish(portalState.signer, rc, tpl);
+                setNotice(`Version policy published (${res.relaysSent}/${res.relaysTotal} relays)`);
+              } finally { rc.close(); }
+            } catch (err) {
+              setNotice(`Policy publish failed: ${String(err?.message || err)}`);
+            }
+          }
+        }, "Publish Signed Version Policy")
+      );
+    })()
   );
 }
 

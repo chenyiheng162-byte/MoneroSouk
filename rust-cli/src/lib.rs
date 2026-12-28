@@ -55,4 +55,18 @@ mod tests {
         ).unwrap_err();
         assert_eq!(err, "ONION_REQUIRES_TOR_SOCKS5");
     }
+
+    #[test]
+    fn mixed_and_unknown_rails_fail_closed_to_reversible() {
+        use crate::nostr::{rail_timing_summary, requires_named_payment_bucket};
+        assert!(!requires_named_payment_bucket("Cash in Person"));
+        assert_eq!(rail_timing_summary("Cash in Person").2, 0);
+        assert_eq!(rail_timing_summary("Cash by Mail (Tracked)").2, 0);
+        for tricky in ["SEPA Instant ATM", "Wise USDT", "SEPA ATM", "CUSTOM: INSTANT PUSH", "CA\u{017f}H IN PERSON", "CA\u{0131}H", "UnknownRail", ""] {
+            assert!(requires_named_payment_bucket(tricky), "{tricky} must require named bucket");
+            let (_, arr, hold) = rail_timing_summary(tricky);
+            assert_eq!(arr, 5 * 86400, "{tricky} must use 5d reversible arrival");
+            assert_eq!(hold, 4 * 86400, "{tricky} must enforce 4d clawback hold");
+        }
+    }
 }

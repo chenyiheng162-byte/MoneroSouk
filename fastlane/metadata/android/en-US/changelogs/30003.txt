@@ -1,0 +1,5 @@
+MoneroSouk v0.3.0-beta.3:
+- Step 1 & Step 2 live countdown timers, Cancel Trade Request button, and anti-griefing unfunded trade expiry
+- Owner-signed Nostr version-policy banner and mandatory upgrade safety gate
+- Fixed Service Worker upgrade deadlock and updated Matrix community link (#general:monerosouk.com)
+- Hidden locked Easter-egg badges until earned and cleaner human-readable trade status labels

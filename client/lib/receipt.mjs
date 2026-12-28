@@ -1,4 +1,5 @@
 import { bytesToHex, sha256, utf8Bytes } from "./ed25519.mjs";
+import { isExactAnonymousRail } from "./protocol.mjs";
 
 export const RECEIPT_CODE_ALPHABET = "23456789BCDFGHJKLMNPQRSTVWXYZ";
 export const BANK_COMMIT_FORMAT = "monerosouk-bank-commit-v1";
@@ -116,10 +117,9 @@ const ANON_RAIL_PATTERNS = [
 ];
 
 export function requiresNamedPaymentBucket(railIdOrName) {
-  const token = String(railIdOrName || "").toUpperCase().trim();
-  if (!token) return false;
-  if (ANON_RAIL_PATTERNS.some((p) => token.includes(p))) return false;
-  return NAMED_REVERSIBLE_PATTERNS.some((p) => token.includes(p));
+  const token = String(railIdOrName || "").trim();
+  if (!token) return true;
+  return !isExactAnonymousRail(token);
 }
 
 export async function createPaymentBucket({
@@ -185,10 +185,72 @@ export function buildProtocolPaymentPayload({
     accountDetails: bucket.accountDetails,
     addressNote: bucket.addressNote || null,
     commitmentHex: age ? age.commitmentHex : null,
+    nameCommitment: bucket.nameCommitment ? {
+      format: bucket.nameCommitment.format,
+      commitmentHex: String(bucket.nameCommitment.commitmentHex || "").toLowerCase(),
+      saltHex: String(bucket.nameCommitment.saltHex || "").toLowerCase(),
+      committedAt: Number(bucket.nameCommitment.committedAt || 0),
+      tokenCount: Number(bucket.nameCommitment.tokenCount || 1)
+    } : null,
     accountAgeDays: age ? age.ageDays : 0,
     accountAgeTier: age ? age.ageTier : "UNCOMMITTED",
     counterpartyWarning: bucket.requiresNameMatch
       ? "Verify that the sender name on your bank or payment app matches committedHolderName. If it does not match, do not complete the trade; open a dispute."
       : null
+  };
+}
+
+export async function verifyProtocolPaymentPayload(payload, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!payload || typeof payload !== "object") return null;
+  const railId = String(payload.railId || "").trim().slice(0, 80);
+  const currency = String(payload.currency || "").toUpperCase().trim().slice(0, 12);
+  const accountDetails = String(payload.accountDetails || "").trim().slice(0, 600);
+  const addressNote = payload.addressNote ? String(payload.addressNote).trim().slice(0, 240) : null;
+  const hasCommitClaim = Boolean(payload.committedHolderName || payload.commitmentHex || payload.nameCommitment);
+  if (!hasCommitClaim) {
+    return {
+      railId,
+      currency,
+      requiresNameMatch: requiresNamedPaymentBucket(railId),
+      committedHolderName: null,
+      commitmentHex: null,
+      nameCommitment: null,
+      commitmentVerified: false,
+      accountDetails,
+      addressNote,
+      accountAgeDays: 0,
+      accountAgeTier: "UNCOMMITTED"
+    };
+  }
+  const nc = payload.nameCommitment;
+  if (!nc || !payload.committedHolderName) throw new Error("BUCKET_COMMITMENT_PROOF_MISSING");
+  if (Number(nc.committedAt || 0) > Number(nowSec) + 300) throw new Error("BUCKET_COMMITMENT_IN_FUTURE");
+  const check = await verifyBankSenderAgainstCommitment({
+    commitment: nc,
+    observedSenderName: String(payload.committedHolderName),
+    nowSec
+  });
+  if (!check.match) throw new Error("BUCKET_COMMITMENT_HASH_MISMATCH");
+  if (payload.commitmentHex && String(payload.commitmentHex).toLowerCase() !== check.commitmentHex) {
+    throw new Error("BUCKET_COMMITMENT_HEX_MISMATCH");
+  }
+  return {
+    railId,
+    currency,
+    requiresNameMatch: requiresNamedPaymentBucket(railId),
+    committedHolderName: normalizeAccountHolderName(payload.committedHolderName),
+    commitmentHex: check.commitmentHex,
+    nameCommitment: {
+      format: BANK_COMMIT_FORMAT,
+      commitmentHex: check.commitmentHex,
+      saltHex: String(nc.saltHex).toLowerCase(),
+      committedAt: Number(nc.committedAt),
+      tokenCount: Number(nc.tokenCount || 1)
+    },
+    commitmentVerified: true,
+    accountDetails,
+    addressNote,
+    accountAgeDays: check.ageDays,
+    accountAgeTier: check.ageTier
   };
 }

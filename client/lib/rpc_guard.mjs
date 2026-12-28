@@ -48,6 +48,12 @@ export function validateSingleShotGetOutsResponse({ requestedIndices, realOutput
 
   const validUnlocked = [];
   let realIncludedAndValid = false;
+  const seenKeys = new Set();
+  const realSlot = requestedIndices.indexOf(realOutputIndex);
+  const realMask = realSlot >= 0 && rpcOuts[realSlot] && typeof rpcOuts[realSlot].mask === "string"
+    ? rpcOuts[realSlot].mask.toLowerCase()
+    : "";
+  const seenDecoyMasks = new Set();
 
   for (let i = 0; i < requestedIndices.length; i++) {
     const idx = requestedIndices[i];
@@ -55,14 +61,26 @@ export function validateSingleShotGetOutsResponse({ requestedIndices, realOutput
     if (!entry || !isValidHex32Point(entry.key) || !isValidHex32Point(entry.mask)) {
       throw new Error(`RPC_ABORT_INVALID_POINT_AT_${idx}: Disconnect from faulty node (0 retries).`);
     }
+    const keyHex = entry.key.toLowerCase();
+    const maskHex = entry.mask.toLowerCase();
+    if (seenKeys.has(keyHex)) {
+      throw new Error("RPC_ABORT_DUPLICATE_RING_KEY: Disconnect from faulty node (0 retries).");
+    }
+    seenKeys.add(keyHex);
     if (idx === realOutputIndex) {
       if (!entry.unlocked) {
         throw new Error("RPC_ABORT_REAL_OUTPUT_LOCKED_OR_SPOOFED");
       }
       realIncludedAndValid = true;
-      validUnlocked.push({ index: idx, key: entry.key.toLowerCase(), mask: entry.mask.toLowerCase() });
-    } else if (entry.unlocked) {
-      validUnlocked.push({ index: idx, key: entry.key.toLowerCase(), mask: entry.mask.toLowerCase() });
+      validUnlocked.push({ index: idx, key: keyHex, mask: maskHex });
+    } else {
+      if (maskHex === realMask) {
+        throw new Error("RPC_ABORT_DUPLICATE_RING_MASK: Disconnect from faulty node (0 retries).");
+      }
+      if (entry.unlocked && !seenDecoyMasks.has(maskHex)) {
+        seenDecoyMasks.add(maskHex);
+        validUnlocked.push({ index: idx, key: keyHex, mask: maskHex });
+      }
     }
   }
 

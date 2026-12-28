@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none';">
 <title>Verify MoneroSouk releases: GPG verification guide</title>
 <meta name="description" content="How to verify MoneroSouk release manifests, WASM signer, Android APKs, and signed git tags with GPG.">
 <meta name="color-scheme" content="dark">
@@ -19,7 +21,7 @@
 
 <div class="banner">
   <div class="wrap">
-    <strong>MAINNET BETA v0.3.0-beta.2:</strong> unaudited, trade limits follow the 13-rank ladder from 0.20 XMR starter to Sultan unlimited. Use small amounts at your own risk.
+    <strong>MAINNET BETA v0.3.0-beta.3:</strong> unaudited, trade limits follow the 13-rank ladder from 0.20 XMR starter to Sultan unlimited. Use small amounts at your own risk.
   </div>
 </div>
 
@@ -68,8 +70,8 @@ gpg --import RELEASE_SIGNING_KEY.asc</code></pre>
   </ol>
 
   <h2>4. Verify the Android APK (GitHub Releases, Obtainium, Zapstore, or Tor mirror)</h2>
-  <p>Download <code>monerosouk-v0.3.0-beta.2-arm64-v8a.apk</code> and its detached signature (<code>.asc</code>) from GitHub Releases or the <code>.onion</code> mirror:</p>
-  <pre><code>gpg --verify monerosouk-v0.3.0-beta.2-arm64-v8a.apk.asc monerosouk-v0.3.0-beta.2-arm64-v8a.apk</code></pre>
+  <p>Download <code>monerosouk-v0.3.0-beta.3-arm64-v8a.apk</code> and its detached signature (<code>.asc</code>) from GitHub Releases or the <code>.onion</code> mirror:</p>
+  <pre><code>gpg --verify monerosouk-v0.3.0-beta.3-arm64-v8a.apk.asc monerosouk-v0.3.0-beta.3-arm64-v8a.apk</code></pre>
   <p>A valid check must output:</p>
   <ol>
     <li><code>Good signature from "expatriotic &lt;gpg@expatriotic.me&gt;"</code></li>
@@ -79,7 +81,7 @@ gpg --import RELEASE_SIGNING_KEY.asc</code></pre>
   <p>If you install via Obtainium or Zapstore, verify the signing certificate SHA-256 on first install against <code>2f416fd059f8bc1a3ce42e84a05b4db0057fba6882db39335b09ae9a3468b458</code>.</p>
 
   <h2>4b. Verify the native Rust CLI binary (monerosouk)</h2>
-  <p>Download <code>monerosouk-v0.3.0-beta.2-&lt;platform&gt;</code>, <code>SHA256SUMS-RELEASE.txt</code>, and <code>SHA256SUMS-RELEASE.txt.asc</code> from GitHub Releases or the <code>.onion</code> mirror:</p>
+  <p>Download <code>monerosouk-v0.3.0-beta.3-&lt;platform&gt;</code>, <code>SHA256SUMS-RELEASE.txt</code>, and <code>SHA256SUMS-RELEASE.txt.asc</code> from GitHub Releases or the <code>.onion</code> mirror:</p>
   <pre><code>gpg --verify SHA256SUMS-RELEASE.txt.asc SHA256SUMS-RELEASE.txt
 sha256sum -c --ignore-missing SHA256SUMS-RELEASE.txt</code></pre>
   <p>Confirm <code>Good signature</code> and exact fingerprint <code>4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC</code> before executing <code>monerosouk --tor 127.0.0.1:9050 tui</code>. Obtainium (<code>packaging/obtainium.json</code>), Zapstore (<code>zapstore.yaml</code>), and F-Droid (<code>packaging/fdroid/com.monerosouk.app.yml</code>) metadata pin the same repository and signing identity.</p>
@@ -88,7 +90,7 @@ sha256sum -c --ignore-missing SHA256SUMS-RELEASE.txt</code></pre>
   <p>If you clone the repository to audit or rebuild the WASM signer from source:</p>
   <pre><code>git clone https://github.com/expatri0tic/MoneroSouk.git
 cd MoneroSouk
-git tag -v v0.3.0-beta.2</code></pre>
+git tag -v v0.3.0-beta.3</code></pre>
   <p>Confirm <code>Good signature</code> from <code>4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC</code> before building.</p>
 
   <h2>6. Rebuild the WASM signer locally (optional)</h2>
@@ -105,7 +107,7 @@ sha256sum ../client/monero_2of3.wasm</code></pre>
   <div class="wrap">
     <nav class="footer-nav" aria-label="Community and links">
       <a href="https://github.com/expatri0tic/MoneroSouk" rel="noopener">GITHUB</a>
-      <a href="https://matrix.to/#/#monerosouk:matrix.org" rel="noopener">MATRIX</a>
+      <a href="https://matrix.to/#/#general:monerosouk.com" rel="noopener">MATRIX</a>
       <span class="coming-soon">TELEGRAM (COMING SOON)</span>
       <span class="coming-soon">SIGNAL (COMING SOON)</span>
       <a href="https://expatriotic.me" rel="noopener">BLOG</a>

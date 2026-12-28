@@ -7,6 +7,11 @@ import { combineLiveInputsHex } from "/app/lib/trade_room.mjs";
 import { isDualDepositContract, computeDualDepositEscrow, PROTOCOL_FEE_ADDRESS } from "/app/lib/protocol.mjs";
 import { ensureSignerAbi } from "/app/lib/wasm_signer_runtime.mjs";
 
+if (typeof window !== "undefined" && window.self !== window.top) {
+  document.documentElement.textContent = "";
+  try { window.top.location = window.self.location.href; } catch (_) {}
+  throw new Error("FRAME_EMBEDDING_BLOCKED");
+}
 const $ = (id) => document.getElementById(id);
 const isOnionHost = location.hostname.endsWith(".onion");
 const nodes = nodeSetsForHost(location.hostname);

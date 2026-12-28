@@ -150,3 +150,4 @@ bdi{unicode-bidi:isolate;}
 .badge-roadmap-meta{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;}
 .has-unread{border-color:#f7931a !important;color:#f7931a !important;}
 .unread-pill{background:#f7931a;color:#0d1117;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:700;}
+.version-gate{display:flex;justify-content:space-between;align-items:center;gap:10px;border-color:#f85149;background:#2d1215;color:#ffdcd7;margin-block-end:10px;}
