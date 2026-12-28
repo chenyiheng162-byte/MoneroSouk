@@ -6384,3 +6384,64 @@ test("Offer editor restores hours and timezone without leaking the previous sche
   edit();
   assert.deepEqual(saved(), ["Always available", "UTC"]);
 });
+
+test("Review drafts and pending submissions stay with their completed trade", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const noop = () => {}, fields = {};
+  const $ = id => fields[id] ??= { value: "", textContent: "", append: noop, classList: { add: noop, toggle: noop } };
+  const stars = [1, 2, 3, 4, 5].map(n => ({
+    getAttribute: () => n, active: true, classList: { toggle: (_, on) => { stars[n - 1].active = on; } }
+  }));
+  const published = [], refreshed = [];
+  const env = {
+    $, document: { querySelectorAll: () => stars }, tr: (_, fallback) => fallback, isOnionHost: false,
+    updateChatButtonBadge: noop, renderChatLog: noop, summaryRow: noop, fmtXmr12: String, ROLE_INDEX: { SELLER: 2 },
+    makerDeskMod: null, loadDesk: async () => ({ buildSignedTradeReceiptTemplate: data => data }), lsGet: noop,
+    publishNostrTemplates: async ([data]) => { published.push(data); },
+    refreshPeerReputations: peers => refreshed.push(...peers)
+  };
+  const part = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const render = runInNewContext(part("let activeTrade = null", "// Encrypted Trade Chat") +
+    part("function formatCountdown(", '$("btn-toggle-chat").onclick') +
+    part("// Phase 4 Star Rating", '$("btn-close-room").onclick').replace('import("./lib/maker_desk.mjs")', "loadDesk()") +
+    "\nrec => renderRoom(activeTrade = rec)", env);
+  const open = tradeId => render({
+    tradeId, state: "RELEASED_2_OF_3", ceremony: { txidHex: tradeId }, contractDigestHex: tradeId,
+    contractSignatures: {}, contract: { buyerNostrPub: tradeId, sellerNostrPub: "seller" },
+    escrowSummary: { buyerFundingAtomic: 1n }, rail: {}, jitter: {}
+  });
+  const input = $("inp-testimonial"), submit = $("btn-submit-review"), status = $("out-review-status");
+  const edit = (rating, text) => { stars[rating - 1].onclick(); input.value = text; input.oninput(); };
+  const draft = () => [stars.filter(s => s.active).length, input.value, $("out-char-count").textContent, status.textContent];
+  open("A");
+  edit(1, "Only A");
+  open("A");
+  assert.deepEqual(draft(), [1, "Only A", "6 / 200", ""]);
+  open("B");
+  assert.deepEqual(draft(), [5, "", "0 / 200", ""]);
+  edit(3, "B");
+  open("A");
+  assert.deepEqual(draft(), [1, "Only A", "6 / 200", ""]);
+
+  const pending = submit.onclick();
+  open("B");
+  assert.equal(submit.disabled, false);
+  await pending;
+  assert.equal(published[0].settlementTxid, "A");
+  assert.equal(published[0].testimonial, "Only A");
+  assert.equal(published[0].ratingStars, 1);
+  assert.deepEqual(refreshed, ["A", "seller"]);
+  assert.deepEqual(draft(), [3, "B", "1 / 200", ""]);
+
+  env.publishNostrTemplates = async () => { throw new Error("Offline"); };
+  const retry = submit.onclick();
+  open("B");
+  assert.equal(submit.disabled, true);
+  open("A");
+  await retry;
+  assert.equal(status.textContent, "Endorsement published.");
+  open("B");
+  assert.deepEqual(draft(), [3, "B", "1 / 200", "Offline"]);
+  assert.equal(submit.disabled, false);
+});

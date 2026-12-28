@@ -172,7 +172,7 @@ let makerDeskMod = null;
 // Concurrent Active Trades State (supports Buy + Sell arbitrage & multiple trades)
 const openTrades = new Map();
 let activeTrade = null;
-let selectedRatingStars = 5;
+const reviewDrafts = new Map();
 
 // Encrypted Trade Chat & Multi-Room Watcher State
 let tradeChatMod = null;
@@ -2463,6 +2463,7 @@ function renderRoom(rec) {
       summaryRow("Transaction", c.txidHex ? `${c.txidHex.slice(0, 14)}...` : "Confirmed")
     );
     $("wrap-review-form").classList.toggle("hidden", rec.state === "REFUNDED_0_FEE");
+    if (rec.state === "RELEASED_2_OF_3") renderReviewForm(rec.tradeId);
   }
 
   if (dkgDone && rec.contract && rec.contractDigestHex) {
@@ -2991,63 +2992,87 @@ $("btn-dispute").onclick = async () => {
 };
 
 // Phase 4 Star Rating & 200-Char Endorsement
-for (const btn of document.querySelectorAll("#star-picker .star-btn")) {
-  btn.onclick = () => {
-    selectedRatingStars = Number(btn.getAttribute("data-stars") || 5);
-    for (const b of document.querySelectorAll("#star-picker .star-btn")) {
-      b.classList.toggle("active", Number(b.getAttribute("data-stars")) <= selectedRatingStars);
-    }
+function renderReviewForm(tradeId) {
+  let draft = reviewDrafts.get(tradeId);
+  if (!draft) {
+    draft = { ratingStars: 5, testimonial: "", status: "", pending: false };
+    reviewDrafts.set(tradeId, draft);
+  }
+  for (const btn of document.querySelectorAll("#star-picker .star-btn")) {
+    const stars = Number(btn.getAttribute("data-stars") || 5);
+    btn.classList.toggle("active", stars <= draft.ratingStars);
+    btn.onclick = () => {
+      draft.ratingStars = stars;
+      renderReviewForm(tradeId);
+    };
+  }
+  const input = $("inp-testimonial");
+  if (input.value !== draft.testimonial) input.value = draft.testimonial;
+  input.oninput = () => {
+    draft.testimonial = input.value;
+    $("out-char-count").textContent = `${input.value.length} / 200`;
   };
+  input.oninput();
+  $("out-review-status").textContent = draft.status;
+  $("btn-submit-review").disabled = draft.pending;
+  $("btn-submit-review").onclick = () => submitReview(tradeId, draft);
 }
-$("inp-testimonial").oninput = () => {
-  $("out-char-count").textContent = `${$("inp-testimonial").value.length} / 200`;
-};
-$("btn-submit-review").onclick = async () => {
+
+async function submitReview(tradeId, draft) {
+  const rec = activeTrade;
+  if (rec?.tradeId !== tradeId || draft.pending) return;
+  draft.pending = true;
+  $("btn-submit-review").disabled = true;
+  const { ratingStars, testimonial } = draft;
   try {
-    if (!activeTrade?.ceremony?.txidHex || !activeTrade?.contractDigestHex || !activeTrade?.contractSignatures) {
+    if (!rec?.ceremony?.txidHex || !rec?.contractDigestHex || !rec?.contractSignatures) {
       throw new Error("Endorsement requires a completed on-chain settlement transaction.");
     }
     if (!makerDeskMod) makerDeskMod = await import("./lib/maker_desk.mjs");
     const tpl = makerDeskMod.buildSignedTradeReceiptTemplate({
-      contractDigestHex: activeTrade.contractDigestHex,
-      contractSignatures: activeTrade.contractSignatures,
-      buyerNostrPub: activeTrade.contract.buyerNostrPub,
-      sellerNostrPub: activeTrade.contract.sellerNostrPub,
-      principalAtomic: activeTrade.escrowSummary.principalAtomic,
-      settlementTxid: activeTrade.ceremony.txidHex,
-      feeTxKeyHex: activeTrade.ceremony?.feeTxKeyHex || activeTrade.feeTxKeyHex || null,
-      currency: activeTrade.code || null,
-      makerSide: activeTrade.side || null,
-      turnSec: activeTrade.settledTurnSec || null,
-      makerReplySec: activeTrade.settledTurnSec || null,
+      contractDigestHex: rec.contractDigestHex,
+      contractSignatures: rec.contractSignatures,
+      buyerNostrPub: rec.contract.buyerNostrPub,
+      sellerNostrPub: rec.contract.sellerNostrPub,
+      principalAtomic: rec.escrowSummary.principalAtomic,
+      settlementTxid: rec.ceremony.txidHex,
+      feeTxKeyHex: rec.ceremony?.feeTxKeyHex || rec.feeTxKeyHex || null,
+      currency: rec.code || null,
+      makerSide: rec.side || null,
+      turnSec: rec.settledTurnSec || null,
+      makerReplySec: rec.settledTurnSec || null,
       referrerPub: lsGet("xmr_referred_by") || null,
-      usedOnion: Boolean(activeTrade.usedOnion),
-      disputed: Boolean(activeTrade.disputed),
-      ratingStars: selectedRatingStars,
-      testimonial: $("inp-testimonial").value,
-      signedBuyerAccountCommitmentHex: activeTrade.ceremony?.roleIndex === ROLE_INDEX.SELLER
-        ? bucketAccountHash(activeTrade.peerBucketPayload)
+      usedOnion: Boolean(rec.usedOnion),
+      disputed: Boolean(rec.disputed),
+      ratingStars,
+      testimonial,
+      signedBuyerAccountCommitmentHex: rec.ceremony?.roleIndex === ROLE_INDEX.SELLER
+        ? bucketAccountHash(rec.peerBucketPayload)
         : null,
       accountSignedBySeller: Boolean(
-        activeTrade.ceremony?.roleIndex === ROLE_INDEX.SELLER
-        && !activeTrade.disputed
-        && activeTrade.nameMatchConfirmed
-        && bucketAccountHash(activeTrade.peerBucketPayload)
+        rec.ceremony?.roleIndex === ROLE_INDEX.SELLER
+        && !rec.disputed
+        && rec.nameMatchConfirmed
+        && bucketAccountHash(rec.peerBucketPayload)
       )
     });
     const pubRes = await publishNostrTemplates([tpl]);
     if (pubRes?.events?.length) cachedReceipts.unshift(...pubRes.events);
-    void refreshPeerReputations([activeTrade.contract.buyerNostrPub, activeTrade.contract.sellerNostrPub]);
-    $("out-review-status").textContent = "Endorsement published.";
+    void refreshPeerReputations([rec.contract.buyerNostrPub, rec.contract.sellerNostrPub]);
+    draft.status = "Endorsement published.";
   } catch (err) {
-    $("out-review-status").textContent = err.message;
+    draft.status = err.message;
+  } finally {
+    draft.pending = false;
+    if (activeTrade?.tradeId === tradeId && reviewDrafts.get(tradeId) === draft) renderReviewForm(tradeId);
   }
-};
+}
 
 $("btn-close-room").onclick = async () => {
   closeTradeChatSession();
   if (activeTrade) {
     openTrades.delete(activeTrade.tradeId);
+    reviewDrafts.delete(activeTrade.tradeId);
     await journal.clearTrade(activeTrade.tradeId);
   }
   activeTrade = null;
