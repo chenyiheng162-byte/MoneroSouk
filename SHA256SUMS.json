@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "files": {
     "_headers": "6764cff5ca778663c3f43238ba0f2dd6994fde4897099a1ca2e63987725311ab",
-    "app.js": "bca877031491d99aca8ef527ec0c0d94c2e9678ed4c314e854e67fc29b5cd184",
+    "app.js": "ff7fedfd7c127f2292fb6abc0b1643a696d4f1340b15a0eeddbf22663c08f651",
     "data/rails.json": "297e9817562c8c6af4179ba17315ad4e5346d5f8ce19691a1a56e8ff7aa924e9",
     "i18n/ar.json": "9e78344423c69d20fce46aa7a0f20d8d283aa83e02ea59006b7af198ae7fa183",
     "i18n/bn.json": "d376074076ee9cc8e640e5b26d295f67c1285a6c677d2d272bba3a3f8b9c2b16",
@@ -61,7 +61,7 @@
     "manifest.webmanifest": "9d8b7babcaed03dc5b0b01fad6da7b4d844448e13de81a1a21c014c964a4fc85",
     "monero_2of3.wasm": "9848bab0b9c49a1831cec8cb3f0b607697959c895647de998809e47eba6805ba",
     "styles.css": "457f26c8ee20ac7016008202a74191ba318efd0415a77f88e490ca19aab7a038",
-    "sw.js": "2fcdd71734bbca3db499439862f757f3eb2157c5f7f219bcc2a74c8f9252af26",
+    "sw.js": "0ef2f03554669cb212a982657fa9046de087334596d97a387eacd71b9afd90e6",
     "vault-worker.js": "04deef3670eca7c8f1b8c62317f20e9eb826ccbf2a9b894dcd66e2e9b2543811"
   },
   "siteFiles": {

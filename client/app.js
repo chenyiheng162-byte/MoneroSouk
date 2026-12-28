@@ -1749,6 +1749,13 @@ function startCreateOfferWizard(existing = null) {
     $("mk-custom-details").value = existing.customDetails || "";
   }
 
+  const hours = existing?.operatingHours;
+  const always = !hours || hours === "Always available";
+  $("chk-hours-always").checked = always;
+  $("mk-hours-range").value = always ? $("mk-hours-range").defaultValue : hours;
+  $("mk-timezone").value = always ? "UTC" : existing.timezone || "UTC";
+  $("chk-hours-always").onchange();
+
   makeMarginBps = existing ? Number(existing.marginBps || 0) : 150;
   $("mk-pct-input").value = (makeMarginBps / 100).toFixed(1).replace(/\.0$/, "");
   syncNominalFromPct();

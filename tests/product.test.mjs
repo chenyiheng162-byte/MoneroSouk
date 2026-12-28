@@ -6347,3 +6347,40 @@ test("Take confirmation shows the effective deposit for each side", async () => 
   assert.equal(review("MAKER_BUYS_XMR", false, 2500), "0.025370 XMR (25%)");
   assert.equal(review("MAKER_BUYS_XMR", true, 2000), "0.015222 XMR (15%)");
 });
+
+test("Offer editor restores hours and timezone without leaking the previous schedule", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const fields = {};
+  const $ = id => fields[id] ??= { classList: { toggle(key, on) { this[key] = on; } } };
+  $("mk-currency").options = [{ value: "EUR" }];
+  $("chk-hours-always").checked = true;
+  $("mk-hours-range").defaultValue = "09:00 - 21:00";
+  $("mk-timezone").defaultValue = "UTC";
+  const noop = () => {};
+  const edit = runInNewContext(
+    app.slice(app.indexOf("function startCreateOfferWizard("), app.indexOf("function activeMakeCurrency(")) +
+    app.slice(app.indexOf('$("chk-hours-always").onchange ='), app.indexOf("function updateMakeFiatItalics(")) +
+    "\nstartCreateOfferWizard", {
+      $, loadSavedWallets: () => [], syncMakeCurrencyRails: noop, syncNominalFromPct: noop,
+      rankForTrader: () => ({ maxXmr: 0.2 }), settledTradesCount: 0, firstTradeSettledAt: 0,
+      updateMakeFiatItalics: noop, showMakeStep: noop, showView: noop
+    });
+  function saved() {
+    const start = app.indexOf('const hours = $("chk-hours-always").checked ? "Always available"');
+    return [...runInNewContext(app.slice(start, app.indexOf("const lifespan =", start)) + "\n[hours, tz]", { $ })];
+  }
+  const offer = { id: "A", side: "MAKER_SELLS_XMR", currency: "EUR", rails: ["Wise"] };
+  edit({ ...offer, operatingHours: "10:00 - 14:00", timezone: "UTC+7" });
+  $("mk-pct-input").value = "2";
+  assert.deepEqual(saved(), ["10:00 - 14:00", "UTC+7"]);
+  assert.equal($("wrap-mk-hours").classList.hidden, false);
+  edit({ ...offer, id: "B", operatingHours: "Always available", timezone: "UTC" });
+  assert.deepEqual(saved(), ["Always available", "UTC"]);
+  assert.equal($("wrap-mk-hours").classList.hidden, true);
+  assert.equal($("mk-hours-range").value, "09:00 - 21:00");
+  edit({ ...offer, operatingHours: "22:00 - 06:00" });
+  assert.deepEqual(saved(), ["22:00 - 06:00", "UTC"]);
+  edit();
+  assert.deepEqual(saved(), ["Always available", "UTC"]);
+});
