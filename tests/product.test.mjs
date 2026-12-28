@@ -6236,3 +6236,26 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
   search.oninput();
   assert.equal(list.children.map((c) => c.textContent).join(","), "Other (Custom),THB", "type-to-filter narrows list while keeping Other first");
 });
+
+test("Seller sees fiat proceeds and buyer sees XMR in the take quote", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const fields = { "inp-amount": { value: "25.37" }, "inp-take-xmr": { value: "0.10148" },
+    "out-rate": {}, "out-receive": {}, "chk-tier0": { checked: false } };
+  const offer = { side: "MAKER_BUYS_XMR", currency: "EUR", depositBps: 1500 };
+  const quote = runInNewContext(app.slice(app.indexOf("function updateTakeQuoteDisplay("),
+    app.indexOf('$("inp-amount").oninput')) + "\nupdateTakeQuoteDisplay", {
+    selectedOffer: offer, $: id => fields[id], currencyMetaFor: () => ({ decimals: 2 }),
+    spotRateFor: () => 250, formatFiat: (n, d) => Number(n).toFixed(d),
+    ...await import("../client/lib/protocol.mjs")
+  });
+  quote();
+  assert.equal(fields["out-receive"].textContent, "25.37 EUR");
+  fields["inp-amount"].value = "";
+  quote();
+  assert.equal(fields["out-receive"].textContent, "-- EUR");
+  fields["inp-amount"].value = "25.37";
+  offer.side = "MAKER_SELLS_XMR";
+  quote();
+  assert.match(fields["out-receive"].textContent, /^0\.\d+ XMR$/);
+});

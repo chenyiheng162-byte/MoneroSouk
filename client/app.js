@@ -1372,6 +1372,11 @@ function updateTakeQuoteDisplay() {
   const xmr = Number($("inp-take-xmr").value || 0);
   const piconero = BigInt(Math.max(50_000_000, Math.round(xmr * 1e8) * 10_000));
   $("out-rate").textContent = `${formatFiat(effRate, meta.decimals)} ${cur} / XMR`;
+  if (selectedOffer.side === "MAKER_BUYS_XMR") {
+    const fiat = Number($("inp-amount").value);
+    $("out-receive").textContent = `${fiat > 0 ? formatFiat(fiat, meta.decimals) : "--"} ${cur}`;
+    return;
+  }
   try {
     const escrow = computeDualDepositEscrow({
       principalPiconero: piconero,
