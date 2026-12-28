@@ -3,12 +3,12 @@
   "version": "2.0.0",
   "files": {
     "_headers": "6764cff5ca778663c3f43238ba0f2dd6994fde4897099a1ca2e63987725311ab",
-    "app.js": "740984ff691b54c49128e9151ea0c9879aadece28c36ee60a089a3b13ebaef0b",
+    "app.js": "5d4157247764b32ecb3ca0d7ba7a1a40094c393e6f0435b682c08de6b8269eaa",
     "data/rails.json": "297e9817562c8c6af4179ba17315ad4e5346d5f8ce19691a1a56e8ff7aa924e9",
     "i18n/ar.json": "9e78344423c69d20fce46aa7a0f20d8d283aa83e02ea59006b7af198ae7fa183",
     "i18n/bn.json": "d376074076ee9cc8e640e5b26d295f67c1285a6c677d2d272bba3a3f8b9c2b16",
     "i18n/de.json": "b2684c0b61d1e0867764fad64ff38f4dd020de96673409cee70ed102d3bc1f7d",
-    "i18n/en.json": "5d3b0e44ef2523d14fa93f5ef9250381d005a8997cc7ebd25b2ccfb629f67669",
+    "i18n/en.json": "4baf46a1ce95a7c9e3381b5f91d6eb18fb3ba9a6653729f732e5673cdf7cafe7",
     "i18n/es.json": "c2075545ee49a1d8b1468ef0582e45bda1b738f4d62575c1ed4da2e197eef57d",
     "i18n/fa.json": "1bb0d542fa2699e4d0dbb92285ac9e68379c0f98de6bf2339f9519394dd736db",
     "i18n/fr.json": "d23e12f60237d1dd6bcd2ef99611939d5c762b1c3af97df4bd156e127f6fb5fc",
@@ -31,7 +31,7 @@
     "i18n/ur.json": "f64f5255a26d15caba95450d3cd8990d6c1552e9e187ac6d08f3eaaa42c6dcd1",
     "i18n/vi.json": "e2bd5c4d2022d44bf35be95e00194650d20fe0450b5aa5353dc1da26266ddbf2",
     "i18n/zh.json": "b57ea3095ea5156b9df5edb204a05757572f5940ed8f839095aa9aa6eb649fdf",
-    "index.html": "10d3f4585c6b15a215f5d474af2fd1a776befd171842718d54ddadac4842aa3a",
+    "index.html": "ca74cb27600ca79f8374a6c84ddf4114aad3f1c09ca67cf2d1a0eff0a82ba3ca",
     "lib/arbiter_auth.mjs": "72c6c0d3fa3fc1e85350b72d1193c1a231863b9e3e018a00742fd258b97df177",
     "lib/arbiter_desk.mjs": "de2e0d4eea84f89effe3d9b4d45facc696ed14af50c98d2026993df96e4ad922",
     "lib/arbiter_portal.mjs": "8f9f45b6b55f3fb7ed0ebccde2b3e66a46e7e81056e4ae37204a5ac2f8becd38",
@@ -40,15 +40,15 @@
     "lib/chain_sync.mjs": "44e0bbb28398ac197f41dd99b23641b3130f3d7c34dcc5fcb55a521c0e4049c4",
     "lib/ed25519.mjs": "de1a72a002eef9290963abdb406b1af6c65c396da77549c4c977a1c81e7b843a",
     "lib/identity.mjs": "b668a41c36efbc7924085fe5dd150e1e221b744f2f23337e586f10c265eb8995",
-    "lib/maker_desk.mjs": "2791744252e48466f7fa5ce1419c700371d94c71b6dc3f7c53922efabcf712a5",
+    "lib/maker_desk.mjs": "96397ef5f96a5d83699bca995fa5a71d815bc9f53e7d1100ff4381f899d40160",
     "lib/monero_scan.mjs": "6ebac21891a1e59db66590bf24506197b8a31892dad7c292844ae84709df89ef",
     "lib/nip44.mjs": "d1e9d78c6f31e4b23c915de0e72cbcd25cc91322baf8c71c6bfdf54af722549a",
     "lib/node_pools.mjs": "4433148d645a33cb2e29251daf6e746eeac9430182f09f4d77222c9877d59d3a",
-    "lib/nostr_client.mjs": "f8cf7e3843297c3fa13a4dcc543605763dd62ae040ba5b43a3e9ddb27144b6ef",
-    "lib/nostr_transport.mjs": "4866a7677384ff78de3c912a72b3fbcf7a916bea63a9cf44457172725c7157d4",
+    "lib/nostr_client.mjs": "ab70bd35f41103650d9abeef04dd2145ac3ad3672d0482936edd5097084c9985",
+    "lib/nostr_transport.mjs": "ad627bb2080ccf10c490dc5d70a9bfa3daef417271b5b2e2f649f0d671bb40c8",
     "lib/price_oracle.mjs": "5851e366cc9f224a9d33e8181055b4a91df4e4f7528748824d7cb9d7c7ac2a1e",
-    "lib/protocol.mjs": "4703b543084eb8868234b5684afc1c9c4434e6005bb7d86ed3f30d693ddca5ac",
-    "lib/receipt.mjs": "dc012c43dfd0e351850349d125100a1f21bd15efa263b2cd8c22ba2e34621601",
+    "lib/protocol.mjs": "e0376158117590940a4a02b2c4c3ea8039e6a3e677a9ac8c16ea5909d44ad60f",
+    "lib/receipt.mjs": "648a35ec75b30cacf80462fc92789b6f2036dc7e2b89f7819a04328dc43261e5",
     "lib/rpc_guard.mjs": "72130ab014b7bf7792c8032dffdc954cdccd6c583dbd8367e637bb6b93ad9222",
     "lib/rtl.mjs": "465893a99c73a1145b722a07fcbbf6155c2a0c6916ba0ccf4a1172e9980b3af6",
     "lib/seed_backup.mjs": "dc00ace4938df69f2656ae58af70bb365c11d36d6331f304aa699c1f00a91cc1",
@@ -60,8 +60,8 @@
     "lib/watermark.mjs": "e978dd7835934c59ef9dede6932eab1e9a44080980e1209c9f415a3cb22de896",
     "manifest.webmanifest": "9d8b7babcaed03dc5b0b01fad6da7b4d844448e13de81a1a21c014c964a4fc85",
     "monero_2of3.wasm": "9848bab0b9c49a1831cec8cb3f0b607697959c895647de998809e47eba6805ba",
-    "styles.css": "9c50335361c6abb19ad293b8864dade32bf86275cf00f443b1cbc70fc8d5d7f5",
-    "sw.js": "0b2a12350bed9ecfe71d1e7a91f7c375e5095fcd605b1a94531ac4b601a84423",
+    "styles.css": "457f26c8ee20ac7016008202a74191ba318efd0415a77f88e490ca19aab7a038",
+    "sw.js": "7766ed30cea477394a24e440dec6d4f36c9afe3d688f9f1b15cb4befd18de141",
     "vault-worker.js": "04deef3670eca7c8f1b8c62317f20e9eb826ccbf2a9b894dcd66e2e9b2543811"
   },
   "siteFiles": {
@@ -86,6 +86,6 @@
     "plain/index.html": "9e3cba01d245e93dfe487d44227bf764745311f579eddd7ef4e49a9959703102",
     "plain/plain.css": "79d0ebf4cebb60d0b15e1dd85323a6464c04ffcc24b9cae321553bf351806fd8",
     "style.css": "2b12e4859f6fe87230218df9d0e8ed408f28d55346acf7698a2b52e889383d73",
-    "verify.html": "a0021761bdc50a6f4d170d17befbd1bbc7365ed3a84373ba4909102883b15196"
+    "verify.html": "57e10b05de3e816e4834a021109a091913618d4ad07dca2e99ae94119981b126"
   }
 }

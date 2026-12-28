@@ -151,3 +151,14 @@ bdi{unicode-bidi:isolate;}
 .has-unread{border-color:#f7931a !important;color:#f7931a !important;}
 .unread-pill{background:#f7931a;color:#0d1117;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:700;}
 .version-gate{display:flex;justify-content:space-between;align-items:center;gap:10px;border-color:#f85149;background:#2d1215;color:#ffdcd7;margin-block-end:10px;}
+
+.combo-wrap{position:relative;display:flex;flex-direction:column;}
+.combo-btn{background:#0d1117;color:#f0f6fc;border:1px solid #30363d;border-radius:11px;padding:11px;font-size:14px;width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;text-align:start;}
+body.is-apk .combo-btn{min-height:48px;font-size:16px;}
+.combo-btn:focus,.combo-btn[aria-expanded="true"]{outline:none;border-color:#f7931a;}
+.combo-panel{position:absolute;top:calc(100% + 4px);inset-inline:0;background:#161b22;border:1px solid #f7931a;border-radius:11px;padding:7px;display:flex;flex-direction:column;gap:6px;z-index:40;box-shadow:0 8px 24px #000a;}
+.combo-search{padding:8px 10px;font-size:13px;}
+.combo-list{display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;-webkit-overflow-scrolling:touch;}
+.combo-opt{background:transparent;border:none;color:#e6edf3;text-align:start;padding:9px 10px;border-radius:8px;font-size:14px;cursor:pointer;}
+.combo-opt:hover,.combo-opt.selected{background:#21262d;color:#f7931a;font-weight:600;}
+.other-first-row{background:#0d1117;border:1px solid #30363d;border-radius:11px;padding:9px 11px;margin-block-end:4px;}

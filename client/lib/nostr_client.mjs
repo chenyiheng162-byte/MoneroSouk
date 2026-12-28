@@ -7,6 +7,7 @@ import {
   normalizeCustomRailName
 } from "./protocol.mjs";
 import { formatAnonNym } from "./identity.mjs";
+import { canonicalRailMatchKey } from "./receipt.mjs";
 export const OFFER_NAMESPACE = "monerosouk-v1";
 export const KIND_RESTING_OFFER = 30078;
 export const KIND_P2P_ORDER = 38383;
@@ -20,7 +21,7 @@ export const DEFAULT_SENTINEL_NPUB = "npub1xn0t039kdrfgvny7ytnfjwwtf62dq0cff8vr6
 export const DEFAULT_SENTINEL_PUBKEY = "34deb7c4b668d2864c9e22e69939cb4e94d03f0949d83d26417f4b87bb96bfc2";
 export const ACTIVE_ARBITER_LIST_D = `${OFFER_NAMESPACE}:active-arbiters`;
 export const VERSION_POLICY_D = `${OFFER_NAMESPACE}:version-policy`;
-export const APP_CLIENT_VERSION = "0.3.0-beta.3";
+export const APP_CLIENT_VERSION = "0.3.0-beta.4";
 export const ARBITER_VOUCH_BADGE = "arbiter-vouch";
 export const DEFAULT_RELAYS = [
   "wss://transport.monerosouk.com",
@@ -373,9 +374,21 @@ export function mergeOfferBook(events, limit = 50) {
     const offer = parseOfferEvent(ev);
     if (offer) active.push(offer);
   }
-  return active
-    .sort((a, b) => b.createdAt - a.createdAt || String(a.offerId).localeCompare(String(b.offerId)))
-    .slice(0, Math.min(Math.max(1, Number(limit || 50)), 50));
+  active.sort((a, b) => b.createdAt - a.createdAt || String(a.offerId).localeCompare(String(b.offerId)));
+  const seenTerms = new Set();
+  const deduped = [];
+  for (const o of active) {
+    const rKey = (Array.isArray(o.rails) && o.rails.length ? o.rails : [o.rail])
+      .map((r) => canonicalRailMatchKey(r))
+      .filter(Boolean)
+      .sort()
+      .join(",");
+    const tKey = `${String(o.pubkey || "").toLowerCase()}|${o.side}|${o.currency}|${rKey}|${o.marginBps}|${o.amountMin ?? ""}|${o.amountMax ?? ""}|${o.depositBps}`;
+    if (seenTerms.has(tKey)) continue;
+    seenTerms.add(tKey);
+    deduped.push(o);
+  }
+  return deduped.slice(0, Math.min(Math.max(1, Number(limit || 50)), 50));
 }
 export async function mergeVerifiedOfferBook(events, { verifyEvent, limit = 50 } = {}) {
   if (typeof verifyEvent !== "function") throw new Error("VERIFY_EVENT_REQUIRED");

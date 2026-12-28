@@ -418,7 +418,9 @@ export function buildSignedTradeReceiptTemplate({
   contract = null,
   ratingStars = null,
   testimonial = "",
-  makerReplySec = null
+  makerReplySec = null,
+  signedBuyerAccountCommitmentHex = null,
+  accountSignedBySeller = false
 }) {
   const digest = String(contractDigestHex || "").toLowerCase();
   const buyerPub = String(buyerNostrPub || "").toLowerCase();
@@ -512,6 +514,11 @@ export function buildSignedTradeReceiptTemplate({
   if (cleanRef) payload.referrerPub = cleanRef;
   if (usedOnion) payload.usedOnion = true;
   if (isBeta === false) payload.isBeta = false;
+  const cleanAcct = String(signedBuyerAccountCommitmentHex || "").trim().toLowerCase();
+  if (accountSignedBySeller === true && !disputed && /^[0-9a-f]{64}$/.test(cleanAcct)) {
+    payload.buyerAccountCommitmentHex = cleanAcct;
+    payload.accountSignedBySeller = true;
+  }
 
   return {
     kind: KIND_TRADE_RECEIPT,
@@ -745,6 +752,7 @@ export async function evaluateFeeAnchoredReputation({
   const endorsements = [];
   const replySamples = [];
   const referrals = [];
+  const signedAccounts = new Map();
 
   for (const ev of ordered) {
     if (!(await verifyEvent(ev))) continue;
@@ -893,6 +901,17 @@ export async function evaluateFeeAnchoredReputation({
       if (usedOnion) prev.usedOnion = true;
     }
 
+    const sRec = settledByTxid.get(txid);
+    const sAcct = String(body.buyerAccountCommitmentHex || "").trim().toLowerCase();
+    if (
+      sRec
+      && body.accountSignedBySeller === true
+      && authorPub === sellerPub
+      && /^[0-9a-f]{64}$/.test(sAcct)
+    ) {
+      sRec.signedBuyerAcct = sAcct;
+    }
+
     const rawRef = typeof body.referrerPub === "string" ? body.referrerPub.trim().toLowerCase() : "";
     if (rawRef === target && target !== buyerPub && target !== sellerPub) {
       const refKey = `${target}:${authorPub}`;
@@ -955,6 +974,11 @@ export async function evaluateFeeAnchoredReputation({
     if (t.currency) currencySet.add(t.currency);
     volumeAtomic += t.principal;
     if (t.disputed) disputes += 1;
+    else if (isBuyer && t.signedBuyerAcct) {
+      const sAt = Number(t.settledAt || t.createdAt);
+      const prevAt = signedAccounts.get(t.signedBuyerAcct);
+      if (!prevAt || sAt < prevAt) signedAccounts.set(t.signedBuyerAcct, sAt);
+    }
     if (t.createdAt > 0 && (firstSeenAt === null || t.createdAt < firstSeenAt)) {
       firstSeenAt = t.createdAt;
     }
@@ -986,6 +1010,7 @@ export async function evaluateFeeAnchoredReputation({
   const volumeTier = xmrVol >= 10 ? "T3 (10+ XMR)" : xmrVol >= 1 ? "T2 (1+ XMR)" : xmrVol > 0 ? "T1 (<1 XMR)" : "T0 (New)";
   const ageDays = firstSeenAt ? Math.max(0, Math.floor((Number(nowSec) - firstSeenAt) / 86400)) : 0;
   return {
+    signedAccounts: Object.fromEntries(signedAccounts),
     pubkey: target,
     nym: nymObj.display,
     humanName: nymObj.humanName,
@@ -1054,4 +1079,115 @@ export async function refreshVerifiedReputationMap({
     reputations.set(pub, rep);
   }
   return { reputations, confirmedFeeProofs, dedupState };
+}
+
+
+const COMBO_REGISTRY = new Map();
+
+export function refreshComboDisplay(sel) {
+  const api = COMBO_REGISTRY.get(sel);
+  if (api) api.sync();
+}
+
+export function enhanceSearchableSelect(sel, placeholder = "Type to filter...") {
+  const doc = sel?.ownerDocument;
+  if (!sel || !doc || !sel.parentNode || COMBO_REGISTRY.has(sel)) return;
+  const wrap = doc.createElement("div");
+  wrap.className = "combo-wrap";
+  sel.parentNode.insertBefore(wrap, sel);
+  sel.classList.add("hidden");
+  wrap.appendChild(sel);
+
+  const btn = doc.createElement("button");
+  btn.type = "button";
+  btn.className = "combo-btn";
+  btn.setAttribute("aria-expanded", "false");
+  const btnLbl = doc.createElement("span");
+  const caret = doc.createElement("span");
+  caret.textContent = "\u25be";
+  btn.append(btnLbl, caret);
+
+  const panel = doc.createElement("div");
+  panel.className = "combo-panel hidden";
+  const search = doc.createElement("input");
+  search.type = "search";
+  search.className = "combo-search";
+  search.placeholder = placeholder;
+  search.autocomplete = "off";
+  const list = doc.createElement("div");
+  list.className = "combo-list";
+  panel.onclick = (ev) => ev.stopPropagation();
+  panel.append(search, list);
+  wrap.append(btn, panel);
+
+  const close = () => {
+    panel.classList.add("hidden");
+    btn.setAttribute("aria-expanded", "false");
+  };
+  const renderOpts = () => {
+    const q = search.value.trim().toLowerCase();
+    list.textContent = "";
+    for (const opt of [...sel.options]) {
+      const txt = opt.textContent || opt.value;
+      if (q && opt.value !== "OTHER" && !txt.toLowerCase().includes(q) && !opt.value.toLowerCase().includes(q)) {
+        continue;
+      }
+      const item = doc.createElement("button");
+      item.type = "button";
+      item.className = `combo-opt${opt.value === sel.value ? " selected" : ""}`;
+      item.textContent = txt;
+      item.onclick = () => {
+        sel.value = opt.value;
+        search.value = "";
+        close();
+        sync();
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      list.appendChild(item);
+    }
+  };
+  const sync = () => {
+    const curOpt = [...sel.options].find((o) => o.value === sel.value) || sel.options[0];
+    btnLbl.textContent = curOpt ? curOpt.textContent : "";
+    if (!panel.classList.contains("hidden")) renderOpts();
+  };
+  btn.onclick = () => {
+    const opening = panel.classList.contains("hidden");
+    for (const other of COMBO_REGISTRY.values()) other.close();
+    if (opening) {
+      search.value = "";
+      panel.classList.remove("hidden");
+      btn.setAttribute("aria-expanded", "true");
+      renderOpts();
+    }
+  };
+  btn.onkeydown = (ev) => {
+    if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      for (const other of COMBO_REGISTRY.values()) other.close();
+      panel.classList.remove("hidden");
+      btn.setAttribute("aria-expanded", "true");
+      search.value = ev.key;
+      search.focus();
+      renderOpts();
+    }
+  };
+  search.oninput = renderOpts;
+  search.onkeydown = (ev) => {
+    if (ev.key === "Escape") {
+      close();
+      btn.focus();
+    } else if (ev.key === "Enter") {
+      const first = list.querySelector(".combo-opt");
+      if (first) {
+        ev.preventDefault();
+        first.click();
+      }
+    }
+  };
+  doc.addEventListener("click", (ev) => {
+    if (!wrap.contains(ev.target)) close();
+  });
+  COMBO_REGISTRY.set(sel, { sync, close });
+  sync();
 }

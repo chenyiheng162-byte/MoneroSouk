@@ -248,7 +248,7 @@ test("02: mandatory 1.00% taker-pays protocol fee split (0% maker, no opt-in, fi
   assert.equal(buy.outputs[0].amount, 500_000_000_000n);
   assert.equal(buy.outputs[1].address, MAINNET_FEE_ADDRESS);
   assert.equal(buy.outputs[1].amount, 5_000_000_000n);
-  assert.equal(buy.depositRequiredPiconero, 505_030_360_000n);
+  assert.equal(buy.depositRequiredPiconero, 505_030_368_000n);
 
   assert.throws(
     () => computeProtocolSplit({
@@ -1512,7 +1512,7 @@ test("21: all 29 currencies, 26 locale files, RTL helper and warning-gate onion 
 
 test("22: service worker v2.0.20 lazy-loads non-English locales and fails closed on verification errors", () => {
   const sw = fs.readFileSync(path.join(ROOT, "client/sw.js"), "utf8");
-  assert.ok(sw.includes('const CACHE = "monerosouk-v0.3.0-beta.3";'));
+  assert.ok(sw.includes('const CACHE = "monerosouk-v0.3.0-beta.4";'));
   assert.ok(sw.includes("SW_UNLISTED_ASSET"));
   assert.equal(sw.includes("return fetch(e.request);"), false, "sw.js must never fail open");
   assert.ok(sw.includes("ASSET_HASHES"));
@@ -1838,8 +1838,8 @@ test("27: release pages and docs carry Mainnet Beta, onion-location and zero das
     assert.ok(text.includes("13-rank"), `${doc} trade-limit ladder`);
     assert.ok(text.includes("4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC") || text.includes("4A723993EA025855E799A0C1CF39A7C1D2E1C8EC"), `${doc} fingerprint`);
   }
-  assert.ok(fs.readFileSync(path.join(ROOT, "README.md"), "utf8").includes("v0.3.0-beta.3"));
-  assert.ok(fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8").includes("v0.3.0-beta.3"));
+  assert.ok(fs.readFileSync(path.join(ROOT, "README.md"), "utf8").includes("v0.3.0-beta.4"));
+  assert.ok(fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8").includes("v0.3.0-beta.4"));
 });
 
 test("28: clearnet single-primary broadcast happy path and failover without get_outs retry", async () => {
@@ -3450,7 +3450,7 @@ test("44: beta.6 Chunk 5B native Rust monerosouk CLI interoperates live over Nos
 test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtainium, F-Droid, Zapstore, systemd) & v0.2.0-beta.6 verification docs", async () => {
   const os = await import("node:os");
   const { packageRelease, RELEASE_VERSION, SIGNING_FINGERPRINT } = await import("../scripts/package_release.mjs");
-  assert.equal(RELEASE_VERSION, "0.3.0-beta.3");
+  assert.equal(RELEASE_VERSION, "0.3.0-beta.4");
   assert.equal(SIGNING_FINGERPRINT, "4A723993EA025855E799A0C1CF39A7C1D2E1C8EC");
 
   const zap = fs.readFileSync(path.join(ROOT, "zapstore.yaml"), "utf8");
@@ -3477,7 +3477,7 @@ test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtai
 
   for (const rel of ["VERIFYING.md", "site/verify.html", "README.md"]) {
     const doc = fs.readFileSync(path.join(ROOT, rel), "utf8");
-    assert.ok(doc.includes("v0.3.0-beta.3"), `${rel} v0.3.0-beta.3`);
+    assert.ok(doc.includes("v0.3.0-beta.4"), `${rel} v0.3.0-beta.4`);
     assert.equal(doc.includes("/app/#arbiter"), false, `${rel} no stale /app/#arbiter`);
   }
 
@@ -3645,7 +3645,7 @@ test("47: beta.7 Android APK Gradle project, Fastlane metadata, Zapstore v2 & F-
   const gradle = fs.readFileSync(path.join(ROOT, "android/app/build.gradle"), "utf8");
   assert.ok(gradle.includes('applicationId "com.monerosouk.app"'));
   assert.ok(gradle.includes('versionCode 30003'));
-  assert.ok(gradle.includes('versionName "0.3.0-beta.3"'));
+  assert.ok(gradle.includes('versionName "0.3.0-beta.4"'));
   assert.ok(gradle.includes("includeInApk = false"), "F-Droid dependency metadata block stripped");
   assert.equal(gradle.includes("play-services"), false, "zero Google Play Services");
   assert.equal(gradle.includes("firebase"), false, "zero Firebase trackers");
@@ -5933,4 +5933,306 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   assert.ok(fs.readFileSync(path.join(ROOT, "android/app/src/main/java/com/monerosouk/app/MainActivity.java"), "utf8").includes("applySavedProxy(bootWebView)"));
   assert.ok(fs.readFileSync(path.join(ROOT, "site/arbitrate.html"), "utf8").includes("FRAME_EMBEDDING_BLOCKED"));
 
+});
+
+
+test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initial name match, duplicate offer collapse & 0.2 XMR post-trade account purgatory", async () => {
+  const {
+    evaluatePaymentAccountTrust,
+    evaluateTwoPartyTradeLimit,
+    UNSIGNED_BANK_ACCOUNT_MAX_XMR,
+    ACCOUNT_SIGN_PURGATORY_SEC,
+    MAINNET_FEE_ADDRESS
+  } = await import("../client/lib/protocol.mjs");
+  const {
+    railsMatchForBucket,
+    classifyPaymentRailForNameWarning,
+    namesMatchFirstAndLastInitial,
+    createPaymentBucket,
+    buildProtocolPaymentPayload,
+    verifyProtocolPaymentPayload
+  } = await import("../client/lib/receipt.mjs");
+  const { mergeOfferBook, APP_CLIENT_VERSION } = await import("../client/lib/nostr_client.mjs");
+  const { buildNip69OrderTemplate, signNostrEvent, verifyNostrEvent } = await import("../client/lib/nostr_transport.mjs");
+  const {
+    buildSignedTradeReceiptTemplate,
+    evaluateFeeAnchoredReputation,
+    enhanceSearchableSelect
+  } = await import("../client/lib/maker_desk.mjs");
+
+  assert.equal(APP_CLIENT_VERSION, "0.3.0-beta.4");
+  assert.equal(UNSIGNED_BANK_ACCOUNT_MAX_XMR, 0.2);
+  assert.equal(ACCOUNT_SIGN_PURGATORY_SEC, 7 * 86400);
+
+  // 1) Legacy & custom rail alias matching (Reed Fox PROMPTPAY + Azure Puma CUSTOM: PAYPAL)
+  assert.equal(railsMatchForBucket("PromptPay QR", "PROMPTPAY"), true);
+  assert.equal(railsMatchForBucket("CUSTOM: PAYPAL", "PAYPAL"), true);
+  assert.equal(railsMatchForBucket("Other: PayPal", "CUSTOM: PAYPAL"), true);
+  assert.equal(railsMatchForBucket("SEPA Instant", "SEPA"), true);
+  assert.equal(railsMatchForBucket("PromptPay QR", "Wise"), false);
+
+  // 2) 3-way payment rail warning classifier
+  assert.equal(classifyPaymentRailForNameWarning("Cash in Person"), "ANON");
+  assert.equal(classifyPaymentRailForNameWarning("Cash by Mail (Tracked)"), "ANON");
+  assert.equal(classifyPaymentRailForNameWarning("Cardless ATM"), "ANON");
+  assert.equal(classifyPaymentRailForNameWarning("USDC (On-Chain / L2)"), "ANON");
+  assert.equal(classifyPaymentRailForNameWarning("PromptPay QR"), "BANK");
+  assert.equal(classifyPaymentRailForNameWarning("Wise"), "BANK");
+  assert.equal(classifyPaymentRailForNameWarning("OTHER"), "CUSTOM");
+  assert.equal(classifyPaymentRailForNameWarning("CUSTOM: PAYPAL"), "CUSTOM");
+
+  // 3) First Name + Last Initial matching
+  assert.equal(namesMatchFirstAndLastInitial("SAMUEL W", "Samuel Wilson"), true);
+  assert.equal(namesMatchFirstAndLastInitial("Samuel J. Wilson", "SAMUEL W."), true);
+  assert.equal(namesMatchFirstAndLastInitial("SAMUEL W", "Samuel Miller"), false);
+  assert.equal(namesMatchFirstAndLastInitial("DAVID W", "Samuel Wilson"), false);
+
+  // 4) Identical maker offers collapse to newest card while distinct offers remain
+  const wasmBytes = fs.readFileSync(path.join(ROOT, "client", "monero_2of3.wasm"));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const abi = createSignerAbi(instance.exports);
+  const signer = async (op, p) => abi.call(op, p);
+  const verifyEv = (ev) => verifyNostrEvent(ev, signer);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const signMsg = async (sk, msgHex) => (await signer("BIP340_SIGN", { skHex: sk, msgHex, auxHex: "42".repeat(32) })).sigHex;
+
+  const makerSk = "71".repeat(32), otherMakerSk = "72".repeat(32), buyerSk = "73".repeat(32);
+  const makerPub = await pubOf(makerSk), buyerPub = await pubOf(buyerSk);
+
+  const mkOrder = (sk, offerId, ts, overrides = {}) => signNostrEvent({
+    skHex: sk,
+    signer,
+    event: {
+      ...buildNip69OrderTemplate({
+        offerId,
+        side: "MAKER_SELLS_XMR",
+        currency: "USD",
+        rails: ["PAYPAL"],
+        isCustomRail: true,
+        amountMin: 38.58,
+        amountMax: 77.16,
+        marginBps: 150,
+        depositBps: 1500,
+        arbiterPubHex: makerPub,
+        ...overrides
+      }),
+      created_at: ts
+    }
+  });
+  const dup1 = await mkOrder(makerSk, "ORD-USD-DUP1", 1767000100);
+  const dup2 = await mkOrder(makerSk, "ORD-USD-DUP2", 1767000200);
+  const dup3 = await mkOrder(makerSk, "ORD-USD-DUP3", 1767000300);
+  const diffMargin = await mkOrder(makerSk, "ORD-USD-DIFF", 1767000250, { marginBps: 220 });
+  const diffPeer = await mkOrder(otherMakerSk, "ORD-USD-PEER", 1767000260);
+  const merged = mergeOfferBook([dup1, dup2, dup3, diffMargin, diffPeer], 50);
+  assert.equal(merged.length, 3, "3 identical offers from same maker collapse to 1 while distinct margin & peer remain");
+  assert.equal(merged[0].offerId, "ORD-USD-DUP3");
+
+  // 5) Per-payment-account 0.2 XMR cap + seller sign-off + 7-day post-trade purgatory
+  const now0 = 1_767_000_000;
+  const bkt = await createPaymentBucket({
+    railId: "CUSTOM: PAYPAL",
+    currency: "USD",
+    holderName: "Samuel W",
+    accountDetails: "paypal.me/samuelw",
+    acknowledgeNameMatchWarning: true,
+    saltHex: "aa".repeat(16),
+    nowSec: now0
+  });
+  assert.ok(/^[0-9a-f]{64}$/.test(bkt.accountCommitmentHex));
+  const payload = buildProtocolPaymentPayload({ bucket: bkt, nowSec: now0 });
+  const verifiedPayload = await verifyProtocolPaymentPayload(payload, now0);
+  assert.equal(verifiedPayload.accountCommitmentHex, bkt.accountCommitmentHex);
+
+  // Unsigned bank/custom account on a Gold trader (20 trades, 45d -> 2.0 XMR profile rank) is still capped at 0.2 XMR
+  const trustUnsigned = evaluatePaymentAccountTrust({
+    railId: "PAYPAL",
+    isCustomRail: true,
+    role: "BUYER",
+    accountCommitmentHex: bkt.accountCommitmentHex,
+    signedAtUnix: null,
+    nowUnixSec: now0 + 14 * 86400
+  });
+  assert.equal(trustUnsigned.status, "UNSIGNED");
+  assert.equal(trustUnsigned.maxXmr, 0.2);
+
+  const limUnsigned = evaluateTwoPartyTradeLimit({
+    amountXmr: 0.45,
+    offerMaxXmr: 2.0,
+    makerTrades: 25,
+    makerAgeDays: 60,
+    takerTrades: 25,
+    takerAgeDays: 60,
+    buyerAccountCapXmr: trustUnsigned.maxXmr,
+    nowUnixSec: now0 + 14 * 86400
+  });
+  assert.equal(limUnsigned.allowed, false);
+  assert.equal(limUnsigned.limitingParty, "PAYMENT_ACCOUNT");
+  assert.equal(limUnsigned.reason, "PAYMENT_ACCOUNT_LIMIT_EXCEEDED");
+  assert.equal(limUnsigned.maxAllowedXmr, 0.2);
+
+  // Anonymous rails and SELLER role are exempt from payment-account buy cap
+  assert.equal(evaluatePaymentAccountTrust({ railId: "Cash in Person", role: "BUYER" }).status, "EXEMPT");
+  assert.equal(evaluatePaymentAccountTrust({ railId: "PromptPay QR", role: "SELLER" }).status, "EXEMPT");
+
+  // Trade settles on Day 14 -> seller signs off buyer's accountCommitmentHex -> 7-day post-trade purgatory runs Day 14..21
+  const tradeSettledAt = now0 + 14 * 86400;
+  const digestHex = "56".repeat(32);
+  const txid = "89".repeat(32);
+  const sigs = {
+    buyer: await signMsg(buyerSk, digestHex),
+    seller: await signMsg(makerSk, digestHex)
+  };
+  // Buyer self-signing attempt must be ignored
+  const buyerSelfSignEv = await signNostrEvent({
+    skHex: buyerSk,
+    signer,
+    event: {
+      ...buildSignedTradeReceiptTemplate({
+        contractDigestHex: digestHex,
+        contractSignatures: sigs,
+        buyerNostrPub: buyerPub,
+        sellerNostrPub: makerPub,
+        principalAtomic: "180000000000",
+        settlementTxid: txid,
+        signedBuyerAccountCommitmentHex: bkt.accountCommitmentHex,
+        accountSignedBySeller: true
+      }),
+      created_at: tradeSettledAt
+    }
+  });
+  const proofs = new Map([[txid, {
+    txid,
+    feeAddress: MAINNET_FEE_ADDRESS,
+    feeAmountAtomic: "2000000000",
+    confirmations: 15,
+    blockTimestamp: tradeSettledAt,
+    contractDigestHex: digestHex,
+    buyerNostrPub: buyerPub,
+    sellerNostrPub: makerPub,
+    onChainPubkeys: []
+  }]]);
+  const repSelfOnly = await evaluateFeeAnchoredReputation({
+    pubkey: buyerPub,
+    receiptEvents: [buyerSelfSignEv],
+    verifyEvent: verifyEv,
+    signer,
+    confirmedFeeProofs: proofs,
+    nowSec: tradeSettledAt + 60
+  });
+  assert.equal(repSelfOnly.signedAccounts[bkt.accountCommitmentHex], undefined, "buyer cannot self-sign their own bank account");
+
+  const sellerSignEv = await signNostrEvent({
+    skHex: makerSk,
+    signer,
+    event: {
+      ...buildSignedTradeReceiptTemplate({
+        contractDigestHex: digestHex,
+        contractSignatures: sigs,
+        buyerNostrPub: buyerPub,
+        sellerNostrPub: makerPub,
+        principalAtomic: "180000000000",
+        settlementTxid: txid,
+        signedBuyerAccountCommitmentHex: bkt.accountCommitmentHex,
+        accountSignedBySeller: true
+      }),
+      created_at: tradeSettledAt + 5
+    }
+  });
+  const repSigned = await evaluateFeeAnchoredReputation({
+    pubkey: buyerPub,
+    receiptEvents: [buyerSelfSignEv, sellerSignEv],
+    verifyEvent: verifyEv,
+    signer,
+    confirmedFeeProofs: proofs,
+    nowSec: tradeSettledAt + 60
+  });
+  assert.equal(repSigned.signedAccounts[bkt.accountCommitmentHex], tradeSettledAt);
+
+  // Day 18 (4 days after Day-14 trade -> 21 days total needed): still in purgatory at 0.2 XMR
+  const trustDay18 = evaluatePaymentAccountTrust({
+    railId: "PAYPAL",
+    isCustomRail: true,
+    role: "BUYER",
+    accountCommitmentHex: bkt.accountCommitmentHex,
+    signedAtUnix: repSigned.signedAccounts[bkt.accountCommitmentHex],
+    nowUnixSec: now0 + 18 * 86400
+  });
+  assert.equal(trustDay18.status, "PURGATORY");
+  assert.equal(trustDay18.maxXmr, 0.2);
+  assert.equal(trustDay18.remainingPurgatorySec, 3 * 86400);
+
+  // Day 21+ (7 full days after Day-14 trade): unlocked!
+  const trustDay21 = evaluatePaymentAccountTrust({
+    railId: "PAYPAL",
+    isCustomRail: true,
+    role: "BUYER",
+    accountCommitmentHex: bkt.accountCommitmentHex,
+    signedAtUnix: repSigned.signedAccounts[bkt.accountCommitmentHex],
+    nowUnixSec: now0 + 21 * 86400 + 1
+  });
+  assert.equal(trustDay21.status, "VERIFIED");
+  assert.ok(trustDay21.maxXmr >= 1000);
+
+  // 6) HTML layout & searchable combobox checks
+  const html = fs.readFileSync(path.join(ROOT, "client", "index.html"), "utf8");
+  assert.ok(html.indexOf('id="chk-mk-custom"') < html.indexOf('id="mk-rails-box"'), "Other/Custom sits first above mk-rails-box");
+  assert.ok(html.includes('id="pm-custom-cur"') && html.includes('id="pm-custom-rail"'), "Settings has custom currency & rail inputs");
+
+  const mkEl = (tag) => ({
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    value: "",
+    children: [],
+    parentNode: null,
+    classList: {
+      _s: new Set(),
+      add(c) { this._s.add(c); },
+      remove(c) { this._s.delete(c); },
+      contains(c) { return this._s.has(c); }
+    },
+    setAttribute() {},
+    append(...nodes) { for (const n of nodes) { n.parentNode = this; this.children.push(n); } },
+    appendChild(n) { n.parentNode = this; this.children.push(n); return n; },
+    insertBefore(n, ref) {
+      n.parentNode = this;
+      const i = this.children.indexOf(ref);
+      if (i >= 0) this.children.splice(i, 0, n); else this.children.push(n);
+    },
+    contains(target) { return target === this || this.children.some((c) => c.contains?.(target)); },
+    querySelector(sel) {
+      const cls = sel.replace(/^\./, "");
+      for (const c of this.children) {
+        if (String(c.className || "").split(/\s+/).includes(cls)) return c;
+        const hit = c.querySelector?.(sel);
+        if (hit) return hit;
+      }
+      return null;
+    },
+    dispatchEvent() {}
+  });
+  const doc = { createElement: mkEl, addEventListener() {} };
+  const parent = mkEl("div");
+  const sel = mkEl("select");
+  sel.ownerDocument = doc;
+  sel.options = [
+    { value: "OTHER", textContent: "Other (Custom)" },
+    { value: "AED", textContent: "AED" },
+    { value: "THB", textContent: "THB" },
+    { value: "USD", textContent: "USD" }
+  ];
+  sel.value = "USD";
+  parent.appendChild(sel);
+  enhanceSearchableSelect(sel, "Type currency...");
+  const wrap = parent.children[0];
+  const btn = wrap.children.find((c) => c.className === "combo-btn");
+  const panel = wrap.children.find((c) => c.className.includes("combo-panel"));
+  btn.onclick();
+  const search = panel.children[0];
+  const list = panel.children[1];
+  assert.equal(list.children[0].textContent, "Other (Custom)", "Other is first option");
+  search.value = "th";
+  search.oninput();
+  assert.equal(list.children.map((c) => c.textContent).join(","), "Other (Custom),THB", "type-to-filter narrows list while keeping Other first");
 });

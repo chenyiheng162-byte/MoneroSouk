@@ -495,5 +495,76 @@ pub fn merge_order_events(events: &[NostrEvent]) -> Vec<OrderSummary> {
         .filter_map(|(ev, _)| parse_order_event(ev))
         .collect();
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.offer_id.cmp(&b.offer_id)));
+    dedup_identical_maker_orders(&mut out);
     out
+}
+
+pub fn dedup_identical_maker_orders(out: &mut Vec<OrderSummary>) {
+    let mut seen_terms = std::collections::HashSet::new();
+    out.retain(|o| {
+        let mut r_list: Vec<String> = o.rails.iter().map(|r| {
+            let up = normalize_rail_token(r);
+            let stripped = up.strip_prefix("CUSTOM:").unwrap_or(&up).trim();
+            match stripped {
+                "PROMPTPAY QR" => "PROMPTPAY".to_string(),
+                "SEPA INSTANT" => "SEPA".to_string(),
+                other => other.to_string(),
+            }
+        }).collect();
+        r_list.sort();
+        let key = format!(
+            "{}|{}|{}|{}|{}|{:.4}|{:.4}|{}",
+            o.pubkey.to_ascii_lowercase(),
+            o.side,
+            o.currency,
+            r_list.join(","),
+            o.margin_bps,
+            o.amount_min,
+            o.amount_max,
+            o.deposit_bps
+        );
+        seen_terms.insert(key)
+    });
+}
+
+
+#[cfg(test)]
+mod beta4_dedup_tests {
+    use super::*;
+
+    fn sample_order(offer_id: &str, created_at: u64, rail: &str, margin_bps: i64) -> OrderSummary {
+        OrderSummary {
+            id: format!("ev-{offer_id}"),
+            offer_id: offer_id.to_string(),
+            kind: KIND_P2P_ORDER,
+            pubkey: "aa".repeat(32),
+            maker_nym: "azure-puma-51".to_string(),
+            maker_human_name: "Azure Puma 51".to_string(),
+            created_at,
+            side: "MAKER_SELLS_XMR".to_string(),
+            currency: "USD".to_string(),
+            rails: vec![rail.to_string()],
+            amount_min: 38.58,
+            amount_max: 77.16,
+            margin_bps,
+            deposit_bps: 1500,
+            allow_tier0: false,
+            operating_hours: "Always available".to_string(),
+            arbiter_pub_hex: "bb".repeat(32),
+        }
+    }
+
+    #[test]
+    fn collapses_duplicate_maker_orders_and_aliases() {
+        let mut list = vec![
+            sample_order("ORD-3", 300, "CUSTOM: PAYPAL", 150),
+            sample_order("ORD-2", 200, "PAYPAL", 150),
+            sample_order("ORD-1", 100, "CUSTOM: PAYPAL", 150),
+            sample_order("ORD-DIFF", 250, "CUSTOM: PAYPAL", 220),
+        ];
+        dedup_identical_maker_orders(&mut list);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].offer_id, "ORD-3");
+        assert_eq!(list[1].offer_id, "ORD-DIFF");
+    }
 }
