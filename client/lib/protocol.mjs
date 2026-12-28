@@ -99,6 +99,7 @@ export function evaluateTwoPartyTradeLimit({
   takerTrades = 0,
   takerFirstTradeAtUnix = null,
   takerAgeDays = null,
+  buyerAccountCapXmr = null,
   nowUnixSec = Math.floor(Date.now() / 1000)
 } = {}) {
   const xmr = Number(amountXmr);
@@ -120,16 +121,21 @@ export function evaluateTwoPartyTradeLimit({
   const offerCapXmr = Math.min(MAX_PROTOCOL_TRADE_XMR, rawOffer);
   const makerCapXmr = makerRank.maxXmr;
   const takerCapXmr = takerRank.maxXmr;
-  const maxAllowedXmr = Math.min(offerCapXmr, makerCapXmr, takerCapXmr);
+  const hasAcctCap = buyerAccountCapXmr != null && Number.isFinite(Number(buyerAccountCapXmr)) && Number(buyerAccountCapXmr) > 0;
+  const acctCapXmr = hasAcctCap ? Number(buyerAccountCapXmr) : MAX_PROTOCOL_TRADE_XMR;
+  const maxAllowedXmr = Math.min(offerCapXmr, makerCapXmr, takerCapXmr, acctCapXmr);
   let limitingParty = "OFFER_MAX";
-  if (takerCapXmr <= makerCapXmr && takerCapXmr <= offerCapXmr) limitingParty = "TAKER_RANK";
+  if (hasAcctCap && acctCapXmr <= Math.min(takerCapXmr, makerCapXmr, offerCapXmr)) limitingParty = "PAYMENT_ACCOUNT";
+  else if (takerCapXmr <= makerCapXmr && takerCapXmr <= offerCapXmr) limitingParty = "TAKER_RANK";
   else if (makerCapXmr <= offerCapXmr) limitingParty = "MAKER_RANK";
   if (!(xmr > 0) || xmr > maxAllowedXmr + 1e-9) {
-    const reason = limitingParty === "TAKER_RANK"
-      ? "TAKER_RANK_LIMIT_EXCEEDED"
-      : limitingParty === "MAKER_RANK"
-        ? "MAKER_RANK_LIMIT_EXCEEDED"
-        : "OFFER_MAX_EXCEEDED";
+    const reason = limitingParty === "PAYMENT_ACCOUNT"
+      ? "PAYMENT_ACCOUNT_LIMIT_EXCEEDED"
+      : limitingParty === "TAKER_RANK"
+        ? "TAKER_RANK_LIMIT_EXCEEDED"
+        : limitingParty === "MAKER_RANK"
+          ? "MAKER_RANK_LIMIT_EXCEEDED"
+          : "OFFER_MAX_EXCEEDED";
     return {
       allowed: false,
       reason,
@@ -138,6 +144,7 @@ export function evaluateTwoPartyTradeLimit({
       offerMaxXmr: offerCapXmr,
       makerCapXmr,
       takerCapXmr,
+      buyerAccountCapXmr: acctCapXmr,
       makerRank,
       takerRank
     };
@@ -150,8 +157,50 @@ export function evaluateTwoPartyTradeLimit({
     offerMaxXmr: offerCapXmr,
     makerCapXmr,
     takerCapXmr,
+    buyerAccountCapXmr: acctCapXmr,
     makerRank,
     takerRank
+  };
+}
+
+export const UNSIGNED_BANK_ACCOUNT_MAX_XMR = 0.2;
+export const ACCOUNT_SIGN_PURGATORY_SEC = 7 * 86400;
+
+export function evaluatePaymentAccountTrust({
+  railId = "",
+  isCustomRail = false,
+  role = "BUYER",
+  accountCommitmentHex = null,
+  signedAtUnix = null,
+  nowUnixSec = Math.floor(Date.now() / 1000)
+} = {}) {
+  const effRail = isCustomRail && !normalizeRailToken(railId).startsWith("CUSTOM:")
+    ? `CUSTOM: ${String(railId || "").trim()}`
+    : String(railId || "").trim();
+  if (String(role || "BUYER").toUpperCase() !== "BUYER" || (effRail && isExactAnonymousRail(effRail))) {
+    return { status: "EXEMPT", maxXmr: MAX_PROTOCOL_TRADE_XMR, remainingPurgatorySec: 0, unlocksAtUnix: null };
+  }
+  const hasCommit = /^[0-9a-f]{64}$/i.test(String(accountCommitmentHex || ""));
+  const signedTs = Number(signedAtUnix || 0);
+  if (!hasCommit || !(signedTs > 0)) {
+    return { status: "UNSIGNED", maxXmr: UNSIGNED_BANK_ACCOUNT_MAX_XMR, remainingPurgatorySec: null, unlocksAtUnix: null };
+  }
+  const elapsed = Math.max(0, Number(nowUnixSec) - signedTs);
+  if (elapsed < ACCOUNT_SIGN_PURGATORY_SEC) {
+    return {
+      status: "PURGATORY",
+      maxXmr: UNSIGNED_BANK_ACCOUNT_MAX_XMR,
+      remainingPurgatorySec: ACCOUNT_SIGN_PURGATORY_SEC - elapsed,
+      unlocksAtUnix: signedTs + ACCOUNT_SIGN_PURGATORY_SEC,
+      signedAtUnix: signedTs
+    };
+  }
+  return {
+    status: "VERIFIED",
+    maxXmr: MAX_PROTOCOL_TRADE_XMR,
+    remainingPurgatorySec: 0,
+    unlocksAtUnix: signedTs + ACCOUNT_SIGN_PURGATORY_SEC,
+    signedAtUnix: signedTs
   };
 }
 export function evaluateTradeLimit({

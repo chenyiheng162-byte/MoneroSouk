@@ -127,7 +127,7 @@ export function buildNip69OrderTemplate({
   offerLifespanSec = 604800,
   arbiterPubHex,
   status = "pending",
-  clientVersion = "0.3.0-beta.3",
+  clientVersion = "0.3.0-beta.4",
   protocolVersion = 2,
   fee = "1.00% taker / 0% maker"
 }) {

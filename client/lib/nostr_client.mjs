@@ -7,6 +7,7 @@ import {
   normalizeCustomRailName
 } from "./protocol.mjs";
 import { formatAnonNym } from "./identity.mjs";
+import { canonicalRailMatchKey } from "./receipt.mjs";
 export const OFFER_NAMESPACE = "monerosouk-v1";
 export const KIND_RESTING_OFFER = 30078;
 export const KIND_P2P_ORDER = 38383;
@@ -20,7 +21,7 @@ export const DEFAULT_SENTINEL_NPUB = "npub1xn0t039kdrfgvny7ytnfjwwtf62dq0cff8vr6
 export const DEFAULT_SENTINEL_PUBKEY = "34deb7c4b668d2864c9e22e69939cb4e94d03f0949d83d26417f4b87bb96bfc2";
 export const ACTIVE_ARBITER_LIST_D = `${OFFER_NAMESPACE}:active-arbiters`;
 export const VERSION_POLICY_D = `${OFFER_NAMESPACE}:version-policy`;
-export const APP_CLIENT_VERSION = "0.3.0-beta.3";
+export const APP_CLIENT_VERSION = "0.3.0-beta.4";
 export const ARBITER_VOUCH_BADGE = "arbiter-vouch";
 export const DEFAULT_RELAYS = [
   "wss://transport.monerosouk.com",
@@ -373,9 +374,21 @@ export function mergeOfferBook(events, limit = 50) {
     const offer = parseOfferEvent(ev);
     if (offer) active.push(offer);
   }
-  return active
-    .sort((a, b) => b.createdAt - a.createdAt || String(a.offerId).localeCompare(String(b.offerId)))
-    .slice(0, Math.min(Math.max(1, Number(limit || 50)), 50));
+  active.sort((a, b) => b.createdAt - a.createdAt || String(a.offerId).localeCompare(String(b.offerId)));
+  const seenTerms = new Set();
+  const deduped = [];
+  for (const o of active) {
+    const rKey = (Array.isArray(o.rails) && o.rails.length ? o.rails : [o.rail])
+      .map((r) => canonicalRailMatchKey(r))
+      .filter(Boolean)
+      .sort()
+      .join(",");
+    const tKey = `${String(o.pubkey || "").toLowerCase()}|${o.side}|${o.currency}|${rKey}|${o.marginBps}|${o.amountMin ?? ""}|${o.amountMax ?? ""}|${o.depositBps}`;
+    if (seenTerms.has(tKey)) continue;
+    seenTerms.add(tKey);
+    deduped.push(o);
+  }
+  return deduped.slice(0, Math.min(Math.max(1, Number(limit || 50)), 50));
 }
 export async function mergeVerifiedOfferBook(events, { verifyEvent, limit = 50 } = {}) {
   if (typeof verifyEvent !== "function") throw new Error("VERIFY_EVENT_REQUIRED");
@@ -436,8 +449,9 @@ export function createZeroMetadataWakeupPing(offerId) {
     body: `New trade request (${offerId})`
   };
 }
-export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, timeoutMs = 3500, verifyEvent = null }) {
-  if (typeof globalThis.WebSocket === "undefined") return [];
+export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, timeoutMs = 3500, verifyEvent = null, requireResponse = false }) {
+  if (typeof globalThis.WebSocket === "undefined") relays = [];
+  let completed = false;
   const subId = "xmr-" + Math.random().toString(36).slice(2, 8);
   const eventsById = new Map();
   const perRelay = relays.slice(0, 5).map(
@@ -448,40 +462,44 @@ export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, 
         const done = () => {
           if (settled) return;
           settled = true;
+          clearTimeout(timer);
           try { if (ws && ws.readyState <= 1) ws.close(); } catch {}
           resolve();
         };
         const timer = setTimeout(done, timeoutMs);
         try {
           ws = new globalThis.WebSocket(url);
-          ws.onopen = () => ws.send(JSON.stringify(["REQ", subId, filter]));
+          ws.onopen = () => {
+            try { ws.send(JSON.stringify(["REQ", subId, filter])); } catch { done(); }
+          };
           ws.onmessage = (ev) => {
             try {
               const raw = String(ev.data || "");
               if (raw.length > 262144) return;
               const msg = JSON.parse(raw);
+              if (settled || !Array.isArray(msg) || msg[1] !== subId) return;
               if (msg[0] === "EVENT" && msg[2] && typeof msg[2].id === "string") {
-                if (eventsById.size >= 250) { clearTimeout(timer); done(); return; }
+                if (eventsById.size >= 250) { done(); return; }
                 const cid = msg[2].id.toLowerCase();
                 if (!/^[0-9a-f]{64}$/.test(cid)) return;
                 const k = `${cid}:${String(msg[2].sig || "").toLowerCase()}`;
                 eventsById.set(k, { ...msg[2], id: cid });
               } else if (msg[0] === "EOSE") {
-                clearTimeout(timer);
-                ws.send(JSON.stringify(["CLOSE", subId]));
+                completed = true;
+                try { ws.send(JSON.stringify(["CLOSE", subId])); } catch {}
                 done();
               }
             } catch {}
           };
-          ws.onerror = () => { clearTimeout(timer); done(); };
-          ws.onclose = () => { clearTimeout(timer); done(); };
+          ws.onerror = done;
+          ws.onclose = done;
         } catch {
-          clearTimeout(timer);
           done();
         }
       })
   );
   await Promise.all(perRelay);
+  if (requireResponse && !completed && !eventsById.size) throw new Error("NO_RELAY_RESPONSE");
   const all = [...eventsById.values()];
   if (typeof verifyEvent !== "function") return all;
   const out = [];

@@ -321,7 +321,7 @@ sudo install -m 0755 monerosouk-*-linux-x86_64 /usr/local/bin/monerosouk</code><
     `          <p class="muted">Build locally with Cargo against the embedded Rust threshold signer:</p>`,
     `          <pre><code>git clone https://github.com/expatri0tic/MoneroSouk.git
 cd MoneroSouk
-git tag -v v0.3.0-beta.3
+git tag -v v0.3.0-beta.4
 cargo build --manifest-path rust-cli/Cargo.toml --release
 ./rust-cli/target/release/monerosouk wizard</code></pre>`,
     `        </div>`,

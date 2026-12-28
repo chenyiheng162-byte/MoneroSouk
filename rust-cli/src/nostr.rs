@@ -13,7 +13,7 @@ pub const KIND_P2P_ORDER: u32 = 38383;
 pub const KIND_GIFT_WRAP: u32 = 1059;
 pub const KIND_VERSION_POLICY: u32 = 30078;
 pub const VERSION_POLICY_D: &str = "monerosouk-v1:version-policy";
-pub const CLI_VERSION: &str = "0.3.0-beta.3";
+pub const CLI_VERSION: &str = "0.3.0-beta.4";
 pub const MAX_VERSION_POLICY_AGE_SEC: u64 = 90 * 86400;
 pub const BOOTSTRAP_OWNER_PUBKEY: &str =
     "89ccea93718c9cfd21fc56f3037f6892b30467030ba7f1e085651f1bdf4e00b7";
@@ -336,7 +336,7 @@ pub fn build_nip69_order_event(
         vec!["bond".into(), deposit_bps.to_string()],
         vec!["tier0".into(), if allow_tier0 { "1" } else { "0" }.into()],
         vec!["arbiter".into(), DEFAULT_SENTINEL_PUBKEY.into()],
-        vec!["ver".into(), "0.3.0-beta.3".into()],
+        vec!["ver".into(), "0.3.0-beta.4".into()],
         vec!["pv".into(), "2".into()],
         vec!["fee".into(), "1.00% taker / 0% maker".into()],
     ];
@@ -346,7 +346,7 @@ pub fn build_nip69_order_event(
         "marginBps": margin_bps, "pricingMode": "FLOATING_SPOT", "depositBps": deposit_bps,
         "allowFirstBuyZeroDeposit": allow_tier0, "operatingHours": "Always available",
         "arbiterPubHex": DEFAULT_SENTINEL_PUBKEY,
-        "status": "pending", "clientVersion": "0.3.0-beta.3", "protocolVersion": 2, "fee": "1.00% taker / 0% maker"
+        "status": "pending", "clientVersion": "0.3.0-beta.4", "protocolVersion": 2, "fee": "1.00% taker / 0% maker"
     }).to_string();
     sign_event(sk_hex, KIND_P2P_ORDER, tags, content, None)
 }
@@ -495,5 +495,76 @@ pub fn merge_order_events(events: &[NostrEvent]) -> Vec<OrderSummary> {
         .filter_map(|(ev, _)| parse_order_event(ev))
         .collect();
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.offer_id.cmp(&b.offer_id)));
+    dedup_identical_maker_orders(&mut out);
     out
+}
+
+pub fn dedup_identical_maker_orders(out: &mut Vec<OrderSummary>) {
+    let mut seen_terms = std::collections::HashSet::new();
+    out.retain(|o| {
+        let mut r_list: Vec<String> = o.rails.iter().map(|r| {
+            let up = normalize_rail_token(r);
+            let stripped = up.strip_prefix("CUSTOM:").unwrap_or(&up).trim();
+            match stripped {
+                "PROMPTPAY QR" => "PROMPTPAY".to_string(),
+                "SEPA INSTANT" => "SEPA".to_string(),
+                other => other.to_string(),
+            }
+        }).collect();
+        r_list.sort();
+        let key = format!(
+            "{}|{}|{}|{}|{}|{:.4}|{:.4}|{}",
+            o.pubkey.to_ascii_lowercase(),
+            o.side,
+            o.currency,
+            r_list.join(","),
+            o.margin_bps,
+            o.amount_min,
+            o.amount_max,
+            o.deposit_bps
+        );
+        seen_terms.insert(key)
+    });
+}
+
+
+#[cfg(test)]
+mod beta4_dedup_tests {
+    use super::*;
+
+    fn sample_order(offer_id: &str, created_at: u64, rail: &str, margin_bps: i64) -> OrderSummary {
+        OrderSummary {
+            id: format!("ev-{offer_id}"),
+            offer_id: offer_id.to_string(),
+            kind: KIND_P2P_ORDER,
+            pubkey: "aa".repeat(32),
+            maker_nym: "azure-puma-51".to_string(),
+            maker_human_name: "Azure Puma 51".to_string(),
+            created_at,
+            side: "MAKER_SELLS_XMR".to_string(),
+            currency: "USD".to_string(),
+            rails: vec![rail.to_string()],
+            amount_min: 38.58,
+            amount_max: 77.16,
+            margin_bps,
+            deposit_bps: 1500,
+            allow_tier0: false,
+            operating_hours: "Always available".to_string(),
+            arbiter_pub_hex: "bb".repeat(32),
+        }
+    }
+
+    #[test]
+    fn collapses_duplicate_maker_orders_and_aliases() {
+        let mut list = vec![
+            sample_order("ORD-3", 300, "CUSTOM: PAYPAL", 150),
+            sample_order("ORD-2", 200, "PAYPAL", 150),
+            sample_order("ORD-1", 100, "CUSTOM: PAYPAL", 150),
+            sample_order("ORD-DIFF", 250, "CUSTOM: PAYPAL", 220),
+        ];
+        dedup_identical_maker_orders(&mut list);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].offer_id, "ORD-3");
+        assert_eq!(list[1].offer_id, "ORD-DIFF");
+    }
 }

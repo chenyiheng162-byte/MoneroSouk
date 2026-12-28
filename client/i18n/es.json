@@ -162,6 +162,7 @@
   "notif_enable_btn": "Activar alertas de intercambio",
   "notif_enabled": "Alertas de intercambio activas",
   "notif_sound_chk": "Reproducir sonido en actualizaciones de intercambio y chat",
+  "offers_cached": "Se muestran las ofertas guardadas en caché.",
   "offers_empty": "Aun no tienes ofertas publicadas.",
   "pm_ack_chk": "Confirmo que este nombre coincide con mi cuenta de pago y entiendo la regla de deposito.",
   "pm_add_title": "Agregar cuenta de pago",

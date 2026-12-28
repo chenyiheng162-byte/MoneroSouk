@@ -162,6 +162,7 @@
   "notif_enable_btn": "거래 알림 켜기",
   "notif_enabled": "거래 알림 활성화됨",
   "notif_sound_chk": "거래 및 채팅 업데이트 시 알림음 재생",
+  "offers_cached": "이전에 불러온 오퍼를 표시합니다.",
   "offers_empty": "아직 게시한 오퍼가 없습니다.",
   "pm_ack_chk": "이 이름이 결제 계좌와 일치함을 확인하며 보증금 규칙을 이해합니다.",
   "pm_add_title": "결제 계좌 추가",

@@ -104,17 +104,75 @@ export async function verifyBankSenderAgainstCommitment({
 
 export const PAYMENT_BUCKET_FORMAT = "monerosouk-payment-bucket-v1";
 export const PAYMENT_NAME_MATCH_WARNING =
-  "The account holder name saved here must match the bank or payment account used in the trade. Sending from an account under a different name blocks Monero release and can forfeit your security deposit at the seller's discretion.";
+  "Enter at least your First Name and Last Initial (e.g. Samuel W) matching the name your bank or payment app shows during or after the transfer. If it does not match, the seller must not release Monero and you may lose your security deposit.";
+export const PAYMENT_CUSTOM_NAME_WARNING =
+  "If this custom method is a bank transfer or payment app that shows a name (such as PayPal, PayPay, Wise, or Revolut), enter at least your First Name and Last Initial matching the account. New accounts start at a 0.2 XMR buy cap until 1 signed trade plus 7 days post-trade.";
 
-const NAMED_REVERSIBLE_PATTERNS = [
-  "WISE", "SEPA", "REVOLUT", "ACH", "BANK", "FPS", "FASTER PAYMENTS",
-  "INTERAC", "PAYID", "OSKO", "FURIKOMI", "IMPS", "SPEI", "EFT", "PAYSHAP",
-  "INSTAPAY", "CONNECTIPS", "ZELLE"
-];
-const ANON_RAIL_PATTERNS = [
-  "CASH_IN_PERSON", "CASH IN PERSON", "CARDLESS", "ATM",
-  "USDT", "USDC", "BTC", "LTC", "ETH", "BCH", "LIGHTNING", "ON-CHAIN", "ONCHAIN"
-];
+const RAIL_ALIAS_MAP = Object.freeze({
+  "PROMPTPAY": "PROMPTPAY",
+  "PROMPTPAY QR": "PROMPTPAY",
+  "SEPA": "SEPA",
+  "SEPA INSTANT": "SEPA",
+  "PAYPAL": "PAYPAL",
+  "PAYPAL F F": "PAYPAL",
+  "PAYPAL FRIENDS FAMILY": "PAYPAL",
+  "PAYPAL FRIENDS AND FAMILY": "PAYPAL",
+  "PAYPAY": "PAYPAY",
+  "WISE": "WISE",
+  "TRANSFERWISE": "WISE",
+  "REVOLUT": "REVOLUT",
+  "ZELLE": "ZELLE",
+  "ZELLE DOMESTIC PUSH": "ZELLE",
+  "ACH": "ACH",
+  "ACH BANK TRANSFER": "ACH",
+  "FPS": "FPS",
+  "FASTER PAYMENTS": "FPS",
+  "INTERAC": "INTERAC",
+  "INTERAC E TRANSFER": "INTERAC",
+  "THAI INSTANT BANK TRANSFER": "THAI BANK TRANSFER",
+  "THAI BANK TRANSFER": "THAI BANK TRANSFER",
+  "CASH IN PERSON": "CASH IN PERSON",
+  "CASH BY MAIL": "CASH BY MAIL",
+  "CASH BY MAIL TRACKED": "CASH BY MAIL",
+  "CARDLESS": "CARDLESS ATM",
+  "CARDLESS ATM": "CARDLESS ATM"
+});
+
+export function canonicalRailMatchKey(railIdOrName) {
+  let s = String(railIdOrName || "").trim().toUpperCase();
+  if (!s) return "";
+  s = s.replace(/^(?:CUSTOM|OTHER)\s*:\s*/i, "").replace(/[^A-Z0-9]+/g, " ").trim();
+  return RAIL_ALIAS_MAP[s] || s;
+}
+
+export function railsMatchForBucket(bucketRailId, offerRailId) {
+  const a = canonicalRailMatchKey(bucketRailId);
+  const b = canonicalRailMatchKey(offerRailId);
+  return Boolean(a && b && a === b);
+}
+
+export function classifyPaymentRailForNameWarning(railIdOrName) {
+  const raw = String(railIdOrName || "").trim();
+  const up = raw.toUpperCase();
+  if (!raw || up === "OTHER" || up.startsWith("CUSTOM:") || up.startsWith("OTHER:")) return "CUSTOM";
+  return isExactAnonymousRail(raw) ? "ANON" : "BANK";
+}
+
+export function namesMatchFirstAndLastInitial(committedName, observedName) {
+  try {
+    const a = normalizeAccountHolderName(committedName);
+    const b = normalizeAccountHolderName(observedName);
+    if (a === b) return true;
+    const at = a.split(" ");
+    const bt = b.split(" ");
+    if (at.length < 2 || bt.length < 2 || at[0] !== bt[0]) return false;
+    const al = at[at.length - 1];
+    const bl = bt[bt.length - 1];
+    return al === bl || (al.length === 1 && bl.startsWith(al)) || (bl.length === 1 && al.startsWith(bl));
+  } catch (_) {
+    return false;
+  }
+}
 
 export function requiresNamedPaymentBucket(railIdOrName) {
   const token = String(railIdOrName || "").trim();
@@ -154,6 +212,13 @@ export async function createPaymentBucket({
     throw new Error("PAYMENT_BUCKET_DETAILS_REQUIRED");
   }
   const bucketId = String(id || `bkt-${rail.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${nowSec}`);
+  let accountCommitmentHex = null;
+  if (commitment) {
+    const detNorm = details.toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim().slice(0, 160);
+    accountCommitmentHex = bytesToHex(
+      await sha256(utf8Bytes(`MONEROSOUK_PAY_ACCT_V1|${commitment.saltHex}|${canonicalRailMatchKey(rail)}|${cleanHolder}|${detNorm}`))
+    );
+  }
   return {
     format: PAYMENT_BUCKET_FORMAT,
     id: bucketId,
@@ -165,6 +230,7 @@ export async function createPaymentBucket({
     accountDetails: details.slice(0, 600),
     addressNote: String(addressNote || "").trim().slice(0, 240),
     nameCommitment: commitment,
+    accountCommitmentHex,
     createdAt: Number(nowSec)
   };
 }
@@ -185,6 +251,7 @@ export function buildProtocolPaymentPayload({
     accountDetails: bucket.accountDetails,
     addressNote: bucket.addressNote || null,
     commitmentHex: age ? age.commitmentHex : null,
+    accountCommitmentHex: bucket.accountCommitmentHex || (age ? age.commitmentHex : null),
     nameCommitment: bucket.nameCommitment ? {
       format: bucket.nameCommitment.format,
       commitmentHex: String(bucket.nameCommitment.commitmentHex || "").toLowerCase(),
@@ -214,6 +281,7 @@ export async function verifyProtocolPaymentPayload(payload, nowSec = Math.floor(
       requiresNameMatch: requiresNamedPaymentBucket(railId),
       committedHolderName: null,
       commitmentHex: null,
+      accountCommitmentHex: null,
       nameCommitment: null,
       commitmentVerified: false,
       accountDetails,
@@ -234,10 +302,12 @@ export async function verifyProtocolPaymentPayload(payload, nowSec = Math.floor(
   if (payload.commitmentHex && String(payload.commitmentHex).toLowerCase() !== check.commitmentHex) {
     throw new Error("BUCKET_COMMITMENT_HEX_MISMATCH");
   }
+  const rawAcctHex = String(payload.accountCommitmentHex || "").toLowerCase();
   return {
     railId,
     currency,
     requiresNameMatch: requiresNamedPaymentBucket(railId),
+    accountCommitmentHex: /^[0-9a-f]{64}$/.test(rawAcctHex) ? rawAcctHex : check.commitmentHex,
     committedHolderName: normalizeAccountHolderName(payload.committedHolderName),
     commitmentHex: check.commitmentHex,
     nameCommitment: {

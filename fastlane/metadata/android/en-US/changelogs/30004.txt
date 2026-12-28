@@ -1,0 +1,7 @@
+MoneroSouk v0.3.0-beta.4:
+- Other (Custom) first + A-Z type-to-filter currency and payment pickers
+- Legacy/custom rail alias matching (PromptPay QR, PayPal, SEPA) + Step 1/4 prefill
+- First Name + Last Initial name rule and 3-way payment rail warnings
+- Duplicate maker offer collapse and publish lock
+- Per-account 0.2 XMR buy cap with seller sign-off and 7-day post-trade cooldown
+- 9 UI, trade-room timer, offline book, and CLI fixes (PR #33)

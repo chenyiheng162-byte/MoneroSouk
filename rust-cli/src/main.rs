@@ -35,6 +35,23 @@ fn sanitize_term(s: &str) -> String {
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
+fn number_arg<T: std::str::FromStr>(args: &[String], flag: &str, default: T) -> Result<T, String> {
+    let mut parsed = None;
+    for (i, arg) in args.iter().enumerate() {
+        let value = if arg == flag {
+            args.get(i + 1).ok_or_else(|| format!("MISSING {flag} value"))?.as_str()
+        } else if let Some(value) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')) {
+            value
+        } else {
+            continue;
+        };
+        if parsed.is_some() {
+            return Err(format!("DUPLICATE {flag}"));
+        }
+        parsed = Some(value.parse::<T>().map_err(|_| format!("BAD {flag}"))?);
+    }
+    Ok(parsed.unwrap_or(default))
+}
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
@@ -151,7 +168,7 @@ fn prompt_line(prompt: &str) -> Result<String, String> {
 }
 
 fn print_help() {
-    println!("monerosouk v0.3.0-beta.3 - Non-custodial 2-of-3 Monero P2P Terminal Client");
+    println!("monerosouk v0.3.0-beta.4 - Non-custodial 2-of-3 Monero P2P Terminal Client");
     println!();
     println!("START HERE (GUIDED ONE-STEP-AT-A-TIME FLOW):");
     println!("  monerosouk --tor 127.0.0.1:9050 wizard");
@@ -611,6 +628,8 @@ fn run() -> Result<(), String> {
             }
         }
         "post" => {
+            let margin: i64 = number_arg(&args, "--margin", 150)?;
+            let deposit: u32 = number_arg(&args, "--deposit", 1500)?;
             check_remote_version_gate(&relays, tor.as_deref(), timeout)?;
             let seed = load_or_create_seed(arg_val(&args, "--vault"), read_secret_arg(&args, "--seed", "--seed-file")?)?;
             let sk = derive_nostr_secret_hex(&seed)?;
@@ -625,8 +644,6 @@ fn run() -> Result<(), String> {
                 .collect();
             let min: f64 = arg_val(&args, "--min").ok_or("MISSING --min")?.parse().map_err(|_| "BAD --min")?;
             let max: f64 = arg_val(&args, "--max").ok_or("MISSING --max")?.parse().map_err(|_| "BAD --max")?;
-            let margin: i64 = arg_val(&args, "--margin").and_then(|s| s.parse().ok()).unwrap_or(150);
-            let deposit: u32 = arg_val(&args, "--deposit").and_then(|s| s.parse().ok()).unwrap_or(1500);
             let ev = build_nip69_order_event(&sk, &offer_id, &side, &currency, &rails, min, max, margin, deposit, has_flag(&args, "--tier0"))?;
             let (sent, total) = publish_event_to_relays(&relays, &ev, tor.as_deref(), timeout);
             println!("{}", json!({ "eventId": ev.id, "offerId": offer_id, "relaysSent": sent, "relaysTotal": total }));
@@ -671,7 +688,7 @@ fn run() -> Result<(), String> {
             println!("{}", serde_json::to_string(&res).unwrap());
         }
         "tui" => {
-            println!("\x1b[1;33mMoneroSouk Terminal Order Book v0.3.0-beta.3\x1b[0m (Tor: {})", tor.as_deref().unwrap_or("direct"));
+            println!("\x1b[1;33mMoneroSouk Terminal Order Book v0.3.0-beta.4\x1b[0m (Tor: {})", tor.as_deref().unwrap_or("direct"));
             let mut filter_cur: Option<String> = None;
             loop {
                 let mut f = json!({ "kinds": [KIND_P2P_ORDER], "#t": [OFFER_NAMESPACE], "limit": 50 });
@@ -709,4 +726,22 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+#[test]
+fn post_numbers_default_only_when_absent() {
+    let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(number_arg(&[], "--margin", 150i64), Ok(150));
+    assert_eq!(number_arg(&[], "--deposit", 1500u32), Ok(1500));
+    let valid = args(&["--margin", "-50", "--deposit", "2000"]);
+    assert_eq!(number_arg(&valid, "--margin", 150i64), Ok(-50));
+    assert_eq!(number_arg(&valid, "--deposit", 1500u32), Ok(2000));
+    for bad in ["abc", "", "1.5", "--tier0", "18446744073709551616"] {
+        assert!(number_arg(&args(&["--margin", bad]), "--margin", 150i64).is_err());
+        assert!(number_arg(&args(&["--deposit", bad]), "--deposit", 1500u32).is_err());
+    }
+    assert!(number_arg(&args(&["--deposit", "-1"]), "--deposit", 1500u32).is_err());
+    assert!(number_arg(&args(&["--margin"]), "--margin", 150i64).is_err());
+    assert!(number_arg(&args(&["--margin=bad"]), "--margin", 150i64).is_err());
+    assert!(number_arg(&args(&["--deposit", "1500", "--deposit", "bad"]), "--deposit", 1500u32).is_err());
 }

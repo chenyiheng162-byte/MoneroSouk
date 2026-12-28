@@ -99,6 +99,7 @@
           </details>
         </div>
 
+        <div id="book-offline" class="nudge hidden" role="status"></div>
         <div id="offer-list" class="book-list" aria-live="polite"></div>
         <button id="btn-see-create-offer" class="btn-primary" type="button" data-i18n="home_create_offer">Create Offer</button>
       </section>
@@ -222,10 +223,10 @@
         <!-- Make Window 2: Currency & Multiple Payment Methods (or UPPERCASE CUSTOM) -->
         <div id="make-win-2" class="wiz-window hidden">
           <h2 class="wiz-title" data-i18n="make_step2_title">Select Currency and Payment Methods</h2>
-          <label class="fld">
+          <div class="fld">
             <span data-i18n="lbl_currency">Currency</span>
             <select id="mk-currency"></select>
-          </label>
+          </div>
           <label id="wrap-mk-custom-cur" class="fld hidden">
             <span>Custom Currency Ticker</span>
             <input id="mk-custom-cur" type="text" dir="ltr" maxlength="12" placeholder="CZK, HUF, XAU" spellcheck="false" />
@@ -233,13 +234,12 @@
 
           <div class="fld">
             <span data-i18n="lbl_rail">Payment Method</span>
+            <label class="chk-row other-first-row">
+              <input id="chk-mk-custom" type="checkbox" />
+              <span data-i18n="make_custom_lbl">Other / Custom (PayPal, PayPay, Barter, Gold)</span>
+            </label>
             <div id="mk-rails-box" class="rail-grid"></div>
           </div>
-
-          <label class="chk-row">
-            <input id="chk-mk-custom" type="checkbox" />
-            <span data-i18n="make_custom_lbl">CUSTOM (Barter, Gold, Goods, Other)</span>
-          </label>
 
           <div id="wrap-mk-custom-fields" class="drawer-body hidden">
             <div class="title-row">
@@ -654,18 +654,26 @@
             <div class="subcard">
               <strong data-i18n="pm_add_title">Add Payment Account</strong>
               <div class="row2">
-                <label class="fld">
+                <div class="fld">
                   <span data-i18n="lbl_currency">Currency</span>
                   <select id="pm-currency"></select>
-                </label>
-                <label class="fld">
+                </div>
+                <div class="fld">
                   <span data-i18n="lbl_rail">Payment Method</span>
                   <select id="pm-rail"></select>
-                </label>
+                </div>
               </div>
+              <label id="wrap-pm-custom-cur" class="fld hidden">
+                <span>Custom Currency Ticker</span>
+                <input id="pm-custom-cur" type="text" dir="ltr" maxlength="12" placeholder="THB, CZK, HUF, XAU" spellcheck="false" />
+              </label>
+              <label id="wrap-pm-custom-rail" class="fld hidden">
+                <span>Custom Payment Method Name</span>
+                <input id="pm-custom-rail" type="text" dir="ltr" maxlength="40" placeholder="PAYPAL, PAYPAY, GOLD" spellcheck="false" />
+              </label>
               <label id="wrap-pm-holder" class="fld">
-                <span data-i18n="pm_holder_lbl">Account Holder or Business Name</span>
-                <input id="inp-bank-holder" type="text" maxlength="120" placeholder="Jane M. Doe or Acme Ltd" spellcheck="false" />
+                <span data-i18n="pm_holder_lbl">Account Holder (First Name + Last Initial or Full Name)</span>
+                <input id="inp-bank-holder" type="text" maxlength="120" placeholder="e.g. Samuel W or Samuel Wilson" spellcheck="false" />
               </label>
               <label class="fld">
                 <span data-i18n="pm_details_lbl">Payment Details for Counterparty</span>
@@ -674,7 +682,7 @@
               <small class="sub" data-i18n="pm_address_tip">Privacy tip: If a transfer requires an address, use your bank branch address instead of your home address when allowed.</small>
 
               <div id="wrap-pm-fraud-warn" class="nudge">
-                <p class="sub" data-i18n="pm_fraud_warn">The name saved here must match the account used to send or receive funds. If the name does not match, the seller must not release Monero and you may lose your security deposit.</p>
+                <p id="pm-fraud-warn-text" class="sub" data-i18n="pm_fraud_warn">Enter at least your First Name and Last Initial (e.g. Samuel W) matching the name your bank or payment app shows during or after the transfer. If it does not match, the seller must not release Monero and you may lose your security deposit.</p>
                 <label class="chk-row">
                   <input id="chk-pm-ack" type="checkbox" />
                   <span data-i18n="pm_ack_chk">I confirm this name matches my payment account and understand the deposit rule.</span>
