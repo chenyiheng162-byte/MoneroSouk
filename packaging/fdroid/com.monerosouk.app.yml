@@ -26,7 +26,7 @@ Repo: https://github.com/expatri0tic/MoneroSouk.git
 
 Builds:
   - versionName: 0.3.0-beta.4
-    versionCode: 30003
+    versionCode: 30004
     commit: v0.3.0-beta.4
     subdir: android/app
     sudo:
@@ -44,4 +44,4 @@ AllowedAPKSigningKeys: 2f416fd059f8bc1a3ce42e84a05b4db0057fba6882db39335b09ae9a3
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$
 CurrentVersion: 0.3.0-beta.4
-CurrentVersionCode: 30003
+CurrentVersionCode: 30004
