@@ -6629,3 +6629,14 @@ test("Payment timers refresh on ticks and resume without rebuilding chat", async
   assert.match(holdTick, /Timer 2 .*01s/);
   assert.equal(chatRenders, 3);
 });
+
+test("CLI post validates numeric options before contacting relays", () => {
+  const src = fs.readFileSync(path.join(ROOT, "rust-cli/src/main.rs"), "utf8");
+  const post = src.slice(src.indexOf('"post" => {'), src.indexOf('"dkg" => {'));
+  const gate = post.indexOf("check_remote_version_gate(");
+  assert.ok(gate >= 0);
+  for (const flag of ["--margin", "--deposit"]) {
+    assert.ok(post.slice(0, gate).includes('"' + flag + '"'), flag + " must be checked before relay access");
+  }
+  assert.doesNotMatch(post, /parse\(\)\.ok\(\).*unwrap_or/);
+});
