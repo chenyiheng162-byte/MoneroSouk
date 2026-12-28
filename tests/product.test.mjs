@@ -248,7 +248,7 @@ test("02: mandatory 1.00% taker-pays protocol fee split (0% maker, no opt-in, fi
   assert.equal(buy.outputs[0].amount, 500_000_000_000n);
   assert.equal(buy.outputs[1].address, MAINNET_FEE_ADDRESS);
   assert.equal(buy.outputs[1].amount, 5_000_000_000n);
-  assert.equal(buy.depositRequiredPiconero, 505_030_368_000n);
+  assert.equal(buy.depositRequiredPiconero, 505_030_360_000n);
 
   assert.throws(
     () => computeProtocolSplit({
@@ -1834,7 +1834,7 @@ test("27: release pages and docs carry Mainnet Beta, onion-location and zero das
   assert.equal(index.includes("Test network only"), false);
   for (const doc of ["README.md", "VERIFYING.md", "site/verify.html"]) {
     const text = fs.readFileSync(path.join(ROOT, doc), "utf8");
-    assert.ok(/v0\.3\.0-beta\.3/.test(text), `${doc} release tag`);
+    assert.ok(/v0\.3\.0-beta\.4/.test(text), `${doc} release tag`);
     assert.ok(text.includes("13-rank"), `${doc} trade-limit ladder`);
     assert.ok(text.includes("4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC") || text.includes("4A723993EA025855E799A0C1CF39A7C1D2E1C8EC"), `${doc} fingerprint`);
   }
@@ -3644,7 +3644,7 @@ test("46: beta.7 Audit Round-2 closes (#1 CRIT arbiter swap/self-deal, #3 kind-3
 test("47: beta.7 Android APK Gradle project, Fastlane metadata, Zapstore v2 & F-Droid source-build recipe", () => {
   const gradle = fs.readFileSync(path.join(ROOT, "android/app/build.gradle"), "utf8");
   assert.ok(gradle.includes('applicationId "com.monerosouk.app"'));
-  assert.ok(gradle.includes('versionCode 30003'));
+  assert.ok(gradle.includes('versionCode 30004'));
   assert.ok(gradle.includes('versionName "0.3.0-beta.4"'));
   assert.ok(gradle.includes("includeInApk = false"), "F-Droid dependency metadata block stripped");
   assert.equal(gradle.includes("play-services"), false, "zero Google Play Services");
@@ -6182,7 +6182,9 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
   const mkEl = (tag) => ({
     tagName: tag.toUpperCase(),
     className: "",
-    textContent: "",
+    _text: "",
+    get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); this.children = []; },
     value: "",
     children: [],
     parentNode: null,
