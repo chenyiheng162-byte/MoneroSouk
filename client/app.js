@@ -2132,9 +2132,13 @@ function renderMyOffersList() {
     pauseBtn.type = "button";
     pauseBtn.className = "btn-ghost small";
     pauseBtn.textContent = item.paused ? tr("btn_resume", "Resume") : tr("btn_pause", "Pause");
+    const { id, paused } = item;
     pauseBtn.onclick = async () => {
-      item.paused = !item.paused;
-      saveMyPostedOffers(list);
+      const latest = loadMyPostedOffers();
+      const item = latest.find(x => x.id === id);
+      if (!item || item.paused !== paused) return renderMyOffersList();
+      item.paused = !paused;
+      saveMyPostedOffers(latest);
       renderMyOffersList();
       try {
         const templates = item.rails.map((r, i) => buildNip69OrderTemplate({
@@ -2174,7 +2178,10 @@ function renderMyOffersList() {
     delBtn.className = "btn-ghost small";
     delBtn.textContent = tr("btn_delete", "Delete");
     delBtn.onclick = async () => {
-      const next = list.filter((x) => x.id !== item.id);
+      const latest = loadMyPostedOffers();
+      const item = latest.find(x => x.id === id);
+      if (!item) return renderMyOffersList();
+      const next = latest.filter((x) => x.id !== id);
       saveMyPostedOffers(next);
       renderMyOffersList();
       try {

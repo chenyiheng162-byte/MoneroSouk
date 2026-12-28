@@ -6259,3 +6259,38 @@ test("Seller sees fiat proceeds and buyer sees XMR in the take quote", async () 
   quote();
   assert.match(fields["out-receive"].textContent, /^0\.\d+ XMR$/);
 });
+
+test("Stale offer controls preserve other tab changes and never resurrect removed offers", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const element = () => ({
+    children: [], set textContent(v) { this.children = []; },
+    append(...nodes) { this.children.push(...nodes); }, appendChild(n) { this.append(n); }
+  });
+  const box = element();
+  const a = { id: "A", rails: ["Wise"], paused: false };
+  const b = { ...a, id: "B" };
+  let stored = [a];
+  const sent = [];
+  const render = runInNewContext(app.slice(app.indexOf("function renderMyOffersList("),
+    app.indexOf("function renderMyTradesList(")) + "\nrenderMyOffersList", {
+    $: () => box, document: { createElement: element }, tr: k => k,
+    bdiNode: s => s, localizedMarginText: () => "",
+    loadMyPostedOffers: () => structuredClone(stored), saveMyPostedOffers: v => { stored = v; },
+    PINNED_ARBITER: {}, buildNip69OrderTemplate: x => x, publishNostrTemplates: x => sent.push(...x)
+  });
+  const actions = () => box.children[0].children[2].children;
+  render();
+  stored = [{ ...a, rails: ["Cash"] }, b];
+  await actions()[0].onclick();
+  assert.deepEqual(stored.map(x => x.id), ["A", "B"]);
+  assert.equal(stored[0].paused, true);
+  assert.equal(sent[0].rails[0], "Cash");
+  stored.push({ ...a, id: "C" });
+  await actions()[2].onclick();
+  assert.deepEqual(stored.map(x => x.id), ["B", "C"]);
+  stored = [];
+  await actions()[0].onclick();
+  assert.equal(stored.length, 0);
+  assert.equal(sent.length, 2);
+});
