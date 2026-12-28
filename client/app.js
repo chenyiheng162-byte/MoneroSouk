@@ -725,12 +725,16 @@ const ALLOWED_LANGS = new Set([
   "en","es","pt","id","th","sw","zh","hi","ar","fr","bn","ur","ru",
   "de","ja","pcm","vi","tl","mr","te","ta","pa","tr","fa","ha","ko"
 ]);
+let localeRequest = 0;
 async function loadLocale(rawLang) {
+  const request = ++localeRequest;
   const lang = ALLOWED_LANGS.has(String(rawLang || "").toLowerCase()) ? String(rawLang).toLowerCase() : "en";
   currentLang = lang;
   lsSet("xmr_lang", lang);
   const res = await fetch(`./i18n/${lang}.json`);
-  strings = await res.json();
+  const dictionary = await res.json();
+  if (request !== localeRequest) return;
+  strings = dictionary;
   applyDocumentDirection(document, lang);
   const sel = $("sel-lang");
   if (sel && sel.value !== lang) sel.value = lang;

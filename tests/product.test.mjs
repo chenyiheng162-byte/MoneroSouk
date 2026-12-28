@@ -6294,3 +6294,30 @@ test("Stale offer controls preserve other tab changes and never resurrect remove
   assert.equal(stored.length, 0);
   assert.equal(sent.length, 2);
 });
+
+test("Latest language selection wins when translation responses arrive out of order", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { applyDocumentDirection } = await import("../client/lib/rtl.mjs");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const doc = { documentElement: {}, querySelectorAll: () => [] };
+  const pending = [], select = {};
+  let saved;
+  const noop = () => {};
+  const load = runInNewContext(app.slice(app.indexOf("const ALLOWED_LANGS"),
+    app.indexOf("function refreshNudgeBanner(")) + "\nloadLocale", {
+    currentLang: "en", strings: {}, document: doc, applyDocumentDirection,
+    $: () => select, lsSet: (_, v) => { saved = v; },
+    fetch: async () => ({ json: () => new Promise(resolve => pending.push(resolve)) }),
+    updateMarginSentenceUI: noop, renderOfferBook: noop, refreshNudgeBanner: noop
+  });
+  for (const rtl of ["ar", "ur", "fa"]) {
+    const first = load("de"), last = load(rtl);
+    await new Promise(resolve => setImmediate(resolve));
+    pending.pop()({});
+    await last;
+    pending.pop()({});
+    await first;
+    assert.deepEqual([saved, select.value, doc.documentElement.lang, doc.documentElement.dir],
+      [rtl, rtl, rtl, "rtl"]);
+  }
+});
