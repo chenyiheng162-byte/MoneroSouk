@@ -6321,3 +6321,29 @@ test("Latest language selection wins when translation responses arrive out of or
       [rtl, rtl, rtl, "rtl"]);
   }
 });
+
+test("Take confirmation shows the effective deposit for each side", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const start = app.indexOf("// Build final review summary");
+  const fields = {
+    "inp-amount": { value: "25.37" }, "inp-take-xmr": { value: "0.10148" },
+    "inp-dest": { value: protocol.PROTOCOL_FEE_ADDRESS }, "sel-commit-window": { selectedOptions: [] },
+    "take-review-summary": { append(...rows) { this.rows = rows; } }
+  };
+  function review(side, checked, depositBps) {
+    fields["chk-tier0"] = { checked };
+    runInNewContext(app.slice(start, app.indexOf("\n};", start)), {
+      ...protocol, selectedOffer: { side, currency: "EUR", makerHumanName: "A", depositBps },
+      $: id => fields[id], takeChosenRail: "Wise", currencyMetaFor: () => ({ decimals: 2 }),
+      tr: (key, fallback) => fallback, summaryRow: (label, value) => value,
+      formatFiat: Number, showTakeStep() {}
+    });
+    return fields["take-review-summary"].rows[4];
+  }
+  assert.equal(review("MAKER_SELLS_XMR", true, 1500), "0.000000 XMR (0%)");
+  assert.equal(review("MAKER_SELLS_XMR", false, 2000), "0.020296 XMR (20%)");
+  assert.equal(review("MAKER_BUYS_XMR", false, 2500), "0.025370 XMR (25%)");
+  assert.equal(review("MAKER_BUYS_XMR", true, 2000), "0.015222 XMR (15%)");
+});

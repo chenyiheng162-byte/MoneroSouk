@@ -1563,14 +1563,16 @@ $("btn-take-next-3").onclick = async () => {
   });
   const peerName = selectedOffer.makerHumanName || formatAnonNym(selectedOffer.pubkey || "").humanName;
   const commitWinText = $("sel-commit-window").selectedOptions[0]?.textContent || "60 min";
-  const myDep = selectedOffer.side === "MAKER_SELLS_XMR" ? escrow.buyerDepositAtomic : escrow.sellerDepositAtomic;
+  const isBuyer = selectedOffer.side === "MAKER_SELLS_XMR";
+  const myDepBps = isBuyer ? escrow.buyerDepositBps : escrow.sellerDepositBps;
+  const myDep = isBuyer ? escrow.buyerDepositAtomic : escrow.sellerDepositAtomic;
 
   box.append(
     summaryRow("Counterparty", peerName),
     summaryRow(tr("lbl_rail", "Payment Method"), takeChosenRail),
     summaryRow(tr("lbl_you_pay", "You send"), selectedOffer.side === "MAKER_SELLS_XMR" ? `${formatFiat(fiatAmt, meta.decimals)} ${cur}` : `${fmtXmr12(escrow.sellerFundingAtomic).slice(0, 8)} XMR`),
     summaryRow(tr("lbl_you_get", "You receive"), selectedOffer.side === "MAKER_SELLS_XMR" ? `${fmtXmr12(escrow.plans.happyRelease.primaryAmount).slice(0, 8)} XMR` : `${formatFiat(fiatAmt, meta.decimals)} ${cur}`),
-    summaryRow(tr("lbl_sec_deposit", "Refundable Security Deposit"), `${fmtXmr12(myDep).slice(0, 8)} XMR (${Math.round(depBps / 100)}%)`),
+    summaryRow(tr("lbl_sec_deposit", "Refundable Security Deposit"), `${fmtXmr12(myDep).slice(0, 8)} XMR (${myDepBps / 100}%)`),
     summaryRow(tr("take_commit_lbl", "Response Window"), commitWinText),
     summaryRow("Wallet", `${$("inp-dest").value.trim().slice(0, 10)}...${$("inp-dest").value.trim().slice(-6)}`)
   );
