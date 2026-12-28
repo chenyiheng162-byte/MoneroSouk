@@ -6445,3 +6445,117 @@ test("Review drafts and pending submissions stay with their completed trade", as
   assert.deepEqual(draft(), [3, "B", "1 / 200", "Offline"]);
   assert.equal(submit.disabled, false);
 });
+
+test("Order book distinguishes failed relays, partial success, empty results and recovery", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const book = await import("../client/lib/nostr_client.mjs");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const part = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
+  const noop = () => {};
+  const element = () => ({
+    append: noop, appendChild: noop, classList: { toggle(k, on) { this[k] = on; } }
+  });
+  const fields = {};
+  const $ = (id) => fields[id] ??= element();
+  const list = $("offer-list");
+  list.appendChild = (row) => { list.row = row; };
+  const status = $("book-offline");
+  const dot = $("conn-dot").classList;
+  const side = "MAKER_SELLS_XMR";
+  let relays = ["error", "close"];
+  let failPrevious;
+  const ctx = {
+    ...book, $, document: { createElement: element }, catalog: {}, browseSide: side,
+    selectedCurrencies: new Set(), selectedRails: new Set(), tr: (_, fallback) => fallback,
+    isOnionHost: false, relayList: () => relays, verifyNostrEvent: () => true,
+    renderFilterDrawers: noop, refreshPeerReputations: noop, checkRemoteVersionPolicy: noop,
+    checkViewerEligibility: () => ({ eligible: true, reasons: [] }), renderAvatarInto: noop,
+    formatAnonNym: () => ({}), peerRepCache: new Map(), bdiNode: noop, spotRateFor: noop,
+    currencyMetaFor: () => ({}), formatFiat: noop, localizedMarginText: noop
+  };
+  const ui = runInNewContext(
+    part("let relayConnected =", "let cachedReceipts =") +
+    part("function updateConnectivityBadge(", "async function publishNostrTemplates(") +
+    part("function renderOfferBook(", "async function refreshPeerReputations(") +
+    'cachedOffers = [{ offerId: "old", side: browseSide }];' +
+    '({ refresh: refreshGlobalOrderBook, render: renderOfferBook, ids: () => cachedOffers.map(o => o.offerId).join(), clear: () => { cachedOffers = []; } })',
+    ctx
+  );
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = class {
+    constructor(mode) {
+      this.mode = mode;
+      queueMicrotask(() => this.onopen());
+    }
+    send(data) {
+      const [type, id] = JSON.parse(data);
+      if (type !== "REQ") return;
+      if (this.mode === "error") return this.onerror();
+      if (this.mode === "slow") { failPrevious = this.onerror; return; }
+      if (this.mode === "close") return this.onclose();
+      if (this.mode === "offer" || this.mode === "partial") {
+        const event = { id: "ab".repeat(32), kind: book.KIND_P2P_ORDER,
+          tags: [["t", OFFER_NAMESPACE], ["z", "order"], ["d", "fresh"]] };
+        this.onmessage({ data: JSON.stringify(["EVENT", id, event]) });
+      }
+      if (this.mode === "partial") return this.onclose();
+      this.onmessage({ data: JSON.stringify(["EOSE", this.mode === "timeout" ? "other" : id]) });
+    }
+    close() {}
+  };
+  try {
+    await ui.refresh();
+    assert.equal(dot.offline, true);
+    assert.equal(ui.ids(), "old");
+    assert.equal(list.row.className, "offer-card");
+    assert.match(status.textContent, /Offline.*cached/i);
+    ctx.selectedCurrencies.add("EUR");
+    ui.render();
+    assert.equal(status.textContent, "Offline");
+    ctx.selectedCurrencies.clear();
+
+    relays = ["error", "offer"];
+    await ui.refresh();
+    assert.equal(dot.offline, false);
+    assert.equal(status.classList.hidden, true);
+    assert.equal(ui.ids(), "fresh");
+
+    relays = ["partial"];
+    ui.clear();
+    await ui.refresh();
+    assert.equal(ui.ids(), "fresh");
+    assert.equal(dot.offline, false);
+
+    relays = ["empty"];
+    await ui.refresh();
+    assert.equal(ui.ids(), "");
+    assert.equal(dot.offline, false);
+    assert.equal(list.row.textContent, "No matching offers right now.");
+
+    relays = [];
+    list.row = null;
+    await ui.refresh();
+    assert.equal(dot.offline, true);
+    assert.equal(status.textContent, "Offline");
+    assert.equal(list.row, null);
+    relays = ["slow"];
+    const previous = ui.refresh();
+    relays = ["offer"];
+    await ui.refresh();
+    failPrevious();
+    await previous;
+    assert.equal(ui.ids(), "fresh");
+    assert.equal(status.classList.hidden, true);
+    assert.equal(dot.offline, false);
+
+    const opts = { relays: ["timeout"], timeoutMs: 5, filter: {} };
+    await assert.rejects(book.fetchOffersOnceLowData({ ...opts, requireResponse: true }), /NO_RELAY_RESPONSE/);
+    assert.deepEqual(await book.fetchOffersOnceLowData(opts), []);
+    globalThis.WebSocket = undefined;
+    await ui.refresh();
+    assert.equal(dot.offline, true);
+    assert.equal(ui.ids(), "fresh");
+  } finally {
+    globalThis.WebSocket = original;
+  }
+});

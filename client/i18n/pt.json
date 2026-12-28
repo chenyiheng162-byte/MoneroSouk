@@ -162,6 +162,7 @@
   "notif_enable_btn": "Ativar alertas de negociacao",
   "notif_enabled": "Alertas de negociacao ativos",
   "notif_sound_chk": "Tocar som em atualizacoes de troca e chat",
+  "offers_cached": "Mostrando ofertas em cache.",
   "offers_empty": "Voce ainda nao publicou ofertas.",
   "pm_ack_chk": "Confirmo que este nome corresponde a minha conta de pagamento e entendo a regra do deposito.",
   "pm_add_title": "Adicionar conta de pagamento",

@@ -162,6 +162,7 @@
   "notif_enable_btn": "Aktifkan Notifikasi Transaksi",
   "notif_enabled": "Notifikasi transaksi aktif",
   "notif_sound_chk": "Bunyikan suara saat ada pembaruan transaksi dan chat",
+  "offers_cached": "Menampilkan penawaran dari cache.",
   "offers_empty": "Anda belum memiliki penawaran aktif.",
   "pm_ack_chk": "Saya memastikan nama ini sesuai rekening pembayaran saya dan memahami aturan deposit.",
   "pm_add_title": "Tambah Akun Pembayaran",

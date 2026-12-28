@@ -141,6 +141,8 @@ let relayConnected = false;
 
 // Offers & Reputation caches
 let cachedOffers = [];
+let bookOffline = false;
+let latestBookRequest = null;
 let cachedReceipts = [];
 const peerRepCache = new Map();
 const confirmedFeeProofCache = new Map();
@@ -971,6 +973,13 @@ function renderOfferBook() {
     return true;
   });
 
+  const status = $("book-offline");
+  status.classList.toggle("hidden", !bookOffline);
+  status.textContent = bookOffline ? tr("status_offline", "Offline") : "";
+  if (bookOffline) {
+    if (!filtered.length) return;
+    status.textContent += " · " + tr("offers_cached", "Showing cached offers.");
+  }
   if (!filtered.length) {
     const empty = document.createElement("p");
     empty.className = "sub";
@@ -1080,12 +1089,17 @@ function renderOfferBook() {
 }
 
 async function refreshGlobalOrderBook() {
+  const request = {};
+  latestBookRequest = request;
   updateConnectivityBadge("connecting");
   try {
     const relays = relayList();
     const filter = buildGlobalOrderBookFilter({ currency: null, limit: 80 });
-    const events = await fetchOffersOnceLowData({ relays, filter, verifyEvent: verifyNostrEvent });
-    cachedOffers = await mergeVerifiedOfferBook(events, { verifyEvent: verifyNostrEvent, limit: 80 });
+    const events = await fetchOffersOnceLowData({ relays, filter, verifyEvent: verifyNostrEvent, requireResponse: true });
+    const offers = await mergeVerifiedOfferBook(events, { verifyEvent: verifyNostrEvent, limit: 80 });
+    if (request !== latestBookRequest) return;
+    cachedOffers = offers;
+    bookOffline = false;
     relayConnected = true;
     updateConnectivityBadge("online");
     renderFilterDrawers();
@@ -1093,6 +1107,8 @@ async function refreshGlobalOrderBook() {
     void refreshPeerReputations();
     void checkRemoteVersionPolicy();
   } catch (_) {
+    if (request !== latestBookRequest) return;
+    bookOffline = true;
     relayConnected = false;
     updateConnectivityBadge("offline");
     renderFilterDrawers();

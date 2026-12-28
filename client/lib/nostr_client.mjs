@@ -449,8 +449,9 @@ export function createZeroMetadataWakeupPing(offerId) {
     body: `New trade request (${offerId})`
   };
 }
-export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, timeoutMs = 3500, verifyEvent = null }) {
-  if (typeof globalThis.WebSocket === "undefined") return [];
+export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, timeoutMs = 3500, verifyEvent = null, requireResponse = false }) {
+  if (typeof globalThis.WebSocket === "undefined") relays = [];
+  let completed = false;
   const subId = "xmr-" + Math.random().toString(36).slice(2, 8);
   const eventsById = new Map();
   const perRelay = relays.slice(0, 5).map(
@@ -461,40 +462,44 @@ export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, 
         const done = () => {
           if (settled) return;
           settled = true;
+          clearTimeout(timer);
           try { if (ws && ws.readyState <= 1) ws.close(); } catch {}
           resolve();
         };
         const timer = setTimeout(done, timeoutMs);
         try {
           ws = new globalThis.WebSocket(url);
-          ws.onopen = () => ws.send(JSON.stringify(["REQ", subId, filter]));
+          ws.onopen = () => {
+            try { ws.send(JSON.stringify(["REQ", subId, filter])); } catch { done(); }
+          };
           ws.onmessage = (ev) => {
             try {
               const raw = String(ev.data || "");
               if (raw.length > 262144) return;
               const msg = JSON.parse(raw);
+              if (settled || !Array.isArray(msg) || msg[1] !== subId) return;
               if (msg[0] === "EVENT" && msg[2] && typeof msg[2].id === "string") {
-                if (eventsById.size >= 250) { clearTimeout(timer); done(); return; }
+                if (eventsById.size >= 250) { done(); return; }
                 const cid = msg[2].id.toLowerCase();
                 if (!/^[0-9a-f]{64}$/.test(cid)) return;
                 const k = `${cid}:${String(msg[2].sig || "").toLowerCase()}`;
                 eventsById.set(k, { ...msg[2], id: cid });
               } else if (msg[0] === "EOSE") {
-                clearTimeout(timer);
-                ws.send(JSON.stringify(["CLOSE", subId]));
+                completed = true;
+                try { ws.send(JSON.stringify(["CLOSE", subId])); } catch {}
                 done();
               }
             } catch {}
           };
-          ws.onerror = () => { clearTimeout(timer); done(); };
-          ws.onclose = () => { clearTimeout(timer); done(); };
+          ws.onerror = done;
+          ws.onclose = done;
         } catch {
-          clearTimeout(timer);
           done();
         }
       })
   );
   await Promise.all(perRelay);
+  if (requireResponse && !completed && !eventsById.size) throw new Error("NO_RELAY_RESPONSE");
   const all = [...eventsById.values()];
   if (typeof verifyEvent !== "function") return all;
   const out = [];

@@ -162,6 +162,7 @@
   "notif_enable_btn": "Activer les alertes d'echange",
   "notif_enabled": "Alertes d'echange actives",
   "notif_sound_chk": "Jouer un son lors des mises a jour d'echange et de chat",
+  "offers_cached": "Affichage des offres en cache.",
   "offers_empty": "Vous n'avez encore publie aucune offre.",
   "pm_ack_chk": "Je confirme que ce nom correspond a mon compte de paiement et je comprends la regle du depot.",
   "pm_add_title": "Ajouter un compte de paiement",

@@ -162,6 +162,7 @@
   "notif_enable_btn": "取引通知を有効化",
   "notif_enabled": "取引通知が有効です",
   "notif_sound_chk": "取引・チャット更新時に通知音を鳴らす",
+  "offers_cached": "キャッシュされたオファーを表示しています。",
   "offers_empty": "掲載中のオファーはまだありません。",
   "pm_ack_chk": "この名義が決済口座と一致することを確認し、保証金ルールを理解しました。",
   "pm_add_title": "決済口座を追加",

@@ -162,6 +162,7 @@
   "notif_enable_btn": "İşlem Bildirimlerini Aç",
   "notif_enabled": "İşlem bildirimleri etkin",
   "notif_sound_chk": "İşlem ve sohbet güncellemelerinde ses çal",
+  "offers_cached": "Önbellekteki ilanlar gösteriliyor.",
   "offers_empty": "Henüz yayınlanmış ilanınız yok.",
   "pm_ack_chk": "Bu adın ödeme hesabımla eşleştiğini onaylıyor ve depozito kuralını anlıyorum.",
   "pm_add_title": "Ödeme Hesabı Ekle",
