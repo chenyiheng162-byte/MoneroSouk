@@ -6642,3 +6642,307 @@ test("CLI post validates numeric options before contacting relays", () => {
   }
   assert.doesNotMatch(post, /parse\(\)\.ok\(\).*unwrap_or/);
 });
+
+test("71: Issue #37 money fixes (wallet edit & publish snapshot, currency-scoped buckets & seller-only destination, unified fiat jitter, full XMR lock precision)", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const receipt = await import("../client/lib/receipt.mjs");
+  const deskMod = await import("../client/lib/arbiter_desk.mjs");
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const signOf = (sk) => async (msgHex) => (await signer("BIP340_SIGN", { skHex: sk, msgHex, auxHex: "51".repeat(32) })).sigHex;
+  const mkAddr = async (a, b) => (await signer("ENCODE_ADDRESS", {
+    net: 0,
+    spendPubHex: (await signer("DKG_ID_PUB", { idPrivHex: a.repeat(32) })).pubHex,
+    viewScalarHex: b.repeat(32)
+  })).address;
+
+  const walletA = await mkAddr("21", "22");
+  const walletB = await mkAddr("23", "24");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const part = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
+
+  // 1a) Offer edit preserves existing offer walletAddress instead of overwriting with newest saved wallet B
+  {
+    const fields = {};
+    const $ = (id) => fields[id] ??= { value: "", defaultValue: "", options: [{ value: "EUR" }], classList: { toggle() {} } };
+    $("mk-hours-range").defaultValue = "09:00 - 21:00";
+    $("mk-timezone").defaultValue = "UTC";
+    const noop = () => {};
+    const startWiz = runInNewContext(
+      part("function startCreateOfferWizard(", "function activeMakeCurrency(") +
+      part('$("chk-hours-always").onchange =', "function updateMakeFiatItalics(") +
+      "\nstartCreateOfferWizard",
+      {
+        $, loadSavedWallets: () => [{ label: "New B", address: walletB }, { label: "Old A", address: walletA }],
+        syncMakeCurrencyRails: noop, syncNominalFromPct: noop,
+        rankForTrader: () => ({ maxXmr: 1.0 }), settledTradesCount: 12, firstTradeSettledAt: 1_700_000_000,
+        updateMakeFiatItalics: noop, showMakeStep: noop, showView: noop
+      }
+    );
+    startWiz({ id: "ORD-EUR-A", side: "MAKER_SELLS_XMR", currency: "EUR", rails: ["Wise"], walletAddress: walletA });
+    assert.equal($("mk-wallet-addr").value, walletA, "editing offer keeps original wallet A");
+    startWiz(null);
+    assert.equal($("mk-wallet-addr").value, walletB, "creating fresh offer defaults to newest wallet B");
+  }
+
+  // 1b) Changing form fields while publish is awaiting network keeps snapshotted wallet & rails
+  {
+    const fields = {};
+    const $ = (id) => fields[id] ??= {
+      value: "", checked: false, disabled: false, textContent: "",
+      querySelectorAll: () => [],
+      classList: { add() {}, remove() {}, toggle() {} }
+    };
+    $("mk-currency").value = "EUR";
+    $("mk-min-xmr").value = "0.1023";
+    $("mk-max-xmr").value = "0.1845";
+    $("desk-deposit-bps").value = "1500";
+    $("chk-no-newbies").checked = true;
+    $("chk-hours-always").checked = true;
+    $("mk-lifespan").value = "604800";
+    $("mk-min-trades").value = "1";
+    $("mk-min-age").value = "3";
+    $("mk-wallet-addr").value = walletA;
+    $("mk-rails-box").querySelectorAll = () => [{ value: "SEPA" }];
+
+    let releasePublish;
+    const publishGate = new Promise((r) => { releasePublish = r; });
+    let savedList = [];
+    const pubCtx = {
+      ...protocol,
+      $,
+      publishInFlight: false,
+      versionGateHalted: false,
+      versionGateAlert: "",
+      nostrIdentityPubHex: "aa".repeat(32),
+      makerDeskMod: await import("../client/lib/maker_desk.mjs"),
+      makeDirection: "MAKER_SELLS_XMR",
+      makeMarginBps: 150,
+      editingOfferId: "ORD-SNAP-1",
+      draftOfferId: "ORD-SNAP-1",
+      settledTradesCount: 0,
+      firstTradeSettledAt: 0,
+      PINNED_ARBITER: { pubHex: "34".repeat(32) },
+      BLOCKED_DONATION_ADDRESS: "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A",
+      ceremonySigner: signer,
+      currencyMetaFor: () => ({ decimals: 2 }),
+      spotRateFor: () => 250,
+      railsMatchForBucket: receipt.railsMatchForBucket,
+      formatRankCapText: (x) => `${x} XMR`,
+      loadMyPostedOffers: () => [],
+      saveMyPostedOffers: (l) => { savedList = l; },
+      publishNostrTemplates: async (tpls) => { await publishGate; return { events: tpls }; },
+      syncBackgroundWatcher: () => {},
+      renderMyOffersList: () => {},
+      refreshGlobalOrderBook: () => {},
+      showView: () => {},
+      tr: (_, f) => f,
+      crypto
+    };
+    const handlers = {};
+    runInNewContext(
+      part("function activeMakeCurrency(", "function syncMakeCurrencyRails(") +
+      part("function selectedMakeRails(", '$("btn-make-next-2").onclick') +
+      part('$("btn-publish").onclick =', "// MY OFFERS & MY TRADES VIEWS").replace('$("btn-publish").onclick =', "handlers.publish ="),
+      { ...pubCtx, handlers }
+    );
+    const inFlight = handlers.publish();
+    await new Promise((r) => setTimeout(r, 10));
+    $("mk-wallet-addr").value = walletB;
+    $("mk-min-trades").value = "5";
+    $("mk-rails-box").querySelectorAll = () => [{ value: "Wise" }];
+    releasePublish();
+    await inFlight;
+    assert.equal(savedList.length, 1);
+    assert.equal(savedList[0].walletAddress, walletA, "saved offer kept snapshotted wallet A despite mid-flight edit");
+    assert.deepEqual([...savedList[0].rails], ["SEPA"], "saved offer kept snapshotted rails");
+    assert.equal(savedList[0].minSettledTrades, 1, "saved offer kept snapshotted minSettledTrades");
+  }
+
+  // 2a) EUR Wise offer selects EUR Wise bucket (ignoring newer USD Wise bucket)
+  const eurWise = await receipt.createPaymentBucket({
+    railId: "Wise", currency: "EUR", holderName: "Jane Doe",
+    accountDetails: "EUR IBAN BE71096123456769", acknowledgeNameMatchWarning: true,
+    saltHex: "11".repeat(16), nowSec: 1_760_000_100
+  });
+  const usdWise = await receipt.createPaymentBucket({
+    railId: "Wise", currency: "USD", holderName: "Jane Doe",
+    accountDetails: "USD Routing 026073150 Acct 999", acknowledgeNameMatchWarning: true,
+    saltHex: "22".repeat(16), nowSec: 1_760_000_900
+  });
+  {
+    const opts = [];
+    const sel = { value: "", set textContent(_) { opts.length = 0; }, appendChild(o) { opts.push(o); } };
+    const fields = {
+      "take-bucket-wrap": { classList: { toggle() {} } },
+      "take-win1-err": { classList: { add() {} } },
+      "sel-take-bucket": sel
+    };
+    const syncFn = runInNewContext(
+      part("function signedAtForAccountHash(", "const isOnionHost =") +
+      part("function syncTakeBucketDropdown(", "function updateTakeQuoteDisplay(") +
+      "\nsyncTakeBucketDropdown",
+      {
+        ...protocol, ...receipt,
+        $: (id) => fields[id],
+        document: { createElement: () => ({ value: "", textContent: "" }) },
+        nostrIdentityPubHex: "bb".repeat(32),
+        peerRepCache: new Map(),
+        settledTradesCount: 0,
+        firstTradeSettledAt: 0,
+        offerXmrBounds: () => ({ minXmr: 0.05, maxXmr: 0.2, effRate: 250 }),
+        railsForCurrency: () => [],
+        currencyMetaFor: () => ({ decimals: 2 }),
+        loadPaymentBuckets: () => [usdWise, eurWise],
+        selectedOffer: { side: "MAKER_SELLS_XMR", currency: "EUR", isCustomRail: false },
+        takeChosenRail: "Wise"
+      }
+    );
+    syncFn();
+    assert.equal(opts.length, 1, "USD Wise bucket excluded from EUR Wise offer dropdown");
+    assert.equal(sel.value, eurWise.id, "EUR Wise bucket selected");
+    assert.match(opts[0].textContent, /EUR/, "dropdown option shows currency code");
+  }
+
+  // 2b & 4) Buyer payment card never displays buyer own bank details when seller bucket is missing, and Step 2 shows full 12-decimal XMR
+  {
+    const rowsByBox = new Map();
+    const mkBox = (id) => ({
+      set textContent(_) { rowsByBox.set(id, []); },
+      append(...xs) { rowsByBox.set(id, [...(rowsByBox.get(id) || []), ...xs]); },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
+    });
+    const fields = new Map();
+    const $ = (id) => {
+      if (!fields.has(id)) fields.set(id, mkBox(id));
+      return fields.get(id);
+    };
+    const renderRoom = runInNewContext(
+      part("function formatCountdown(", '$("btn-toggle-chat").onclick') + "\nrenderRoom",
+      {
+        ...protocol,
+        $,
+        activeTrade: null,
+        isOnionHost: false,
+        nostrIdentityPubHex: "bb".repeat(32),
+        ROLE_INDEX: { BUYER: 1, SELLER: 2 },
+        tr: (_, f) => f,
+        summaryRow: (k, v) => `${k}: ${v}`,
+        bucketTrustStatus: () => ({ status: "UNSIGNED", maxXmr: 0.2 }),
+        formatTrustLabel: () => "Unsigned",
+        updateChatButtonBadge: () => {},
+        ensureTradeChatSession: async () => {},
+        renderChatLog: () => {}
+      }
+    );
+    const buyerPayload = receipt.buildProtocolPaymentPayload({ bucket: eurWise, currency: "EUR", nowSec: 1_760_100_000 });
+    renderRoom({
+      tradeId: "TRD-BUYER-SAFE",
+      state: "DEPOSIT_LOCKED_10_CONFS",
+      code: "EUR",
+      rail: { name: "Wise" },
+      railTimingPolicy: { requiresNameMatch: true },
+      jitter: { exactAmountToSend: 38.38, memoCode: "K7P9" },
+      arrivalDeadlineUnix: Math.floor(Date.now() / 1000) + 3600,
+      ceremony: { role: "BUYER", roleIndex: 1, depositReady: true, depositAddress: walletA },
+      escrowSummary: { buyerFundingAtomic: "141975297000", sellerFundingAtomic: "283950594000" },
+      protocolBucketPayload: buyerPayload,
+      peerBucketPayload: null
+    });
+    const escrowRows = (rowsByBox.get("room-escrow-dest") || []).join(" | ");
+    assert.ok(escrowRows.includes("0.141975297000 XMR"), `full 12-decimal XMR lock amount shown (got ${escrowRows})`);
+    const payRows = (rowsByBox.get("room-bucket-display") || []).join(" | ");
+    assert.equal(payRows.includes(eurWise.accountDetails), false, "buyer screen must never render buyer own IBAN as payment destination");
+  }
+
+  // 3) Unified canonical baseFiat + jitter: Taker proposal & Maker inbox agree on exact fiat amount despite oracle drift
+  {
+    const buyerSk = "61".repeat(32), sellerSk = "62".repeat(32), arbSk = "63".repeat(32);
+    const [buyerPub, sellerPub, arbPub] = await Promise.all([pubOf(buyerSk), pubOf(sellerSk), pubOf(arbSk)]);
+    const tradeId = "TRD-JITTER-71";
+    const xmr = 0.15024;
+    const takerEff = 250.00;
+    const baseFiat = Number((xmr * takerEff).toFixed(2));
+    const meta = { decimals: 2, jitterMode: "CENTS_01_89" };
+    const railObj = { id: "WISE_EUR", name: "Wise", tier: "INSTANT_PUSH", supportsMemo: true };
+    const takerJitter = await protocol.computeCurrencyJitter({ tradeId, baseAmount: baseFiat, currencyMeta: meta, railMeta: railObj });
+
+    const takerTrade = {
+      tradeId,
+      offerId: "ORD-EUR-71",
+      offerEventId: "EV-EUR-71",
+      roleIndex: 1,
+      receiveAddress: walletA,
+      arbiterPubHex: arbPub,
+      arbiterFeeAddress: protocol.PROTOCOL_FEE_ADDRESS,
+      principalPiconero: (BigInt(Math.round(xmr * 1e8)) * 10_000n).toString(),
+      depositBps: 1500,
+      isTier0: false,
+      code: "EUR",
+      rail: railObj,
+      baseFiat,
+      jitter: takerJitter,
+      takerCommitWindowMins: 60,
+      protocolBucketPayload: receipt.buildProtocolPaymentPayload({ bucket: eurWise, currency: "EUR" })
+    };
+    const prop = await deskMod.buildContractProposal({
+      activeTrade: takerTrade,
+      nostrPubHex: buyerPub,
+      signer,
+      signDigest: signOf(buyerSk)
+    });
+    assert.equal(prop.baseFiat, 37.56, "proposal commits canonical baseFiat");
+    assert.equal(prop.fiatAmount, takerJitter.exactAmountToSend);
+
+    const makerTrades = new Map();
+    const handleMaker = runInNewContext(
+      part("function signedAtForAccountHash(", "const isOnionHost =") +
+      part("async function handleIncomingMakerProposal(", "async function handleWatchedRoomPacket(") +
+      "\nhandleIncomingMakerProposal",
+      {
+        ...protocol, ...receipt,
+        nostrIdentityPubHex: sellerPub,
+        peerRepCache: new Map(),
+        settledTradesCount: 5,
+        firstTradeSettledAt: 1_700_000_000,
+        openTrades: makerTrades,
+        seenProposalTradeIds: new Set(),
+        proposalSenderCounts: new Map(),
+        arbiterDeskMod: deskMod,
+        ceremonySigner: signer,
+        PINNED_ARBITER: { id: "sentinel", pubHex: arbPub, feeAddress: protocol.PROTOCOL_FEE_ADDRESS },
+        ROLE_INDEX: { BUYER: 1, SELLER: 2 },
+        offerXmrBounds: () => ({ minXmr: 0.05, maxXmr: 0.5, effRate: 251.60 }),
+        railsForCurrency: () => [railObj],
+        currencyMetaFor: () => meta,
+        spotRateFor: () => 251.60,
+        loadMyPostedOffers: () => [{
+          id: "ORD-EUR-71", side: "MAKER_SELLS_XMR", currency: "EUR", rails: ["Wise"],
+          marginBps: 0, depositBps: 1500, minXmr: 0.05, maxXmr: 0.5, walletAddress: walletB, paused: false
+        }],
+        loadSavedWallets: () => [{ label: "B", address: walletB }],
+        loadPaymentBuckets: () => [usdWise, eurWise],
+        deriveTwoKeyIdentitySplit: () => ({ ephemeralTradeRoomSeedHex: "64".repeat(32) }),
+        formatAnonNym: () => ({ humanName: "Peer 71" }),
+        refreshPeerReputations: async () => {},
+        journal: { clearTrade: async () => {}, saveCheckpoint: async () => {} },
+        syncBackgroundWatcher: async () => {},
+        updateNavBadges: () => {},
+        renderMyTradesList: () => {},
+        notifyUserTradeEvent: () => {},
+        $: () => ({ classList: { contains: () => true } }),
+        tr: (_, f) => f
+      }
+    );
+    await handleMaker(prop);
+    const makerRec = makerTrades.get(tradeId);
+    assert.ok(makerRec, "maker accepted valid proposal within 2% oracle drift");
+    assert.equal(makerRec.jitter.exactAmountToSend, takerJitter.exactAmountToSend, "buyer and seller exactAmountToSend match identically");
+    assert.equal(makerRec.protocolBucketPayload.accountDetails, eurWise.accountDetails, "maker attached EUR Wise account, not newer USD Wise account");
+  }
+});
+

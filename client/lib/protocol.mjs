@@ -268,6 +268,9 @@ export function fmtXmr12(piconero) {
   const frac = (v % PICONERO).toString().padStart(12, "0");
   return `${whole}.${frac}`;
 }
+export function fmtXmrDisplay(piconero) {
+  return fmtXmr12(piconero).replace(/(\.\d{6}\d*?[1-9])0+$|(\.\d{6})0+$/, "$1$2");
+}
 function buildFeeSplit({
   side,
   principalPiconero,

@@ -237,6 +237,7 @@ export async function createPaymentBucket({
 
 export function buildProtocolPaymentPayload({
   bucket,
+  currency = "",
   nowSec = Math.floor(Date.now() / 1000)
 }) {
   if (!bucket || bucket.format !== PAYMENT_BUCKET_FORMAT) {
@@ -245,7 +246,7 @@ export function buildProtocolPaymentPayload({
   const age = bucket.nameCommitment ? evaluateBankCommitmentAge(bucket.nameCommitment, nowSec) : null;
   return {
     railId: bucket.railId,
-    currency: bucket.currency,
+    currency: String(currency || bucket.currency || "").toUpperCase().trim(),
     requiresNameMatch: Boolean(bucket.requiresNameMatch),
     committedHolderName: bucket.holderName || null,
     accountDetails: bucket.accountDetails,

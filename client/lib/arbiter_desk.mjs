@@ -480,6 +480,7 @@ function canonicalProposalCore(p) {
     isTier0: Boolean(p.isTier0),
     currency: String(p.currency || "USD").toUpperCase(),
     railName: String(p.railName || ""),
+    ...(p.baseFiat != null ? { baseFiat: Number(p.baseFiat) } : {}),
     fiatAmount: Number(p.fiatAmount || 0),
     takerCommitWindowMins: Number(p.takerCommitWindowMins || 60),
     initiatorBucketPayload: canonicalBucketInProposal(p.initiatorBucketPayload)
@@ -514,6 +515,7 @@ export async function buildContractProposal({ activeTrade, nostrPubHex, signer, 
     paymentWindowSec: Math.max(60, Number(activeTrade.winMins || 90) * 60),
     currency: String(activeTrade.code || "USD").toUpperCase(),
     railName: String(activeTrade.rail?.name || activeTrade.rail || ""),
+    ...(activeTrade.baseFiat != null ? { baseFiat: Number(activeTrade.baseFiat) } : {}),
     fiatAmount: Number(activeTrade.jitter?.exactAmountToSend || 0),
     takerCommitWindowMins: Number(activeTrade.takerCommitWindowMins || 60),
     initiatorBucketPayload: activeTrade.protocolBucketPayload || null
@@ -540,6 +542,7 @@ export async function verifyContractProposal({ packet, signer, requireSignature 
     throw new Error("BAD_PROPOSAL_PUBKEY");
   }
   if (!/^\d+$/.test(core.amountAtomic) || BigInt(core.amountAtomic) <= 0n) throw new Error("BAD_PROPOSAL_AMOUNT");
+  if (core.baseFiat != null && (!Number.isFinite(core.baseFiat) || core.baseFiat <= 0)) throw new Error("BAD_PROPOSAL_FIAT");
   const addrOk = await signer("VALIDATE_ADDRESS", { net: 0, address: core.initiatorAddress });
   if (!addrOk || !addrOk.valid) throw new Error("BAD_PROPOSAL_ADDRESS");
   const digestHex = bytesToHex(await sha256(utf8Bytes(JSON.stringify(core))));
