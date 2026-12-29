@@ -856,6 +856,10 @@ async function loadLocale(rawLang) {
     const k = el.getAttribute("data-i18n-ph");
     if (strings[k]) el.setAttribute("placeholder", strings[k]);
   }
+  for (const el of document.querySelectorAll("[data-i18n-aria]")) {
+    const k = el.getAttribute("data-i18n-aria");
+    if (strings[k]) el.setAttribute("aria-label", strings[k]);
+  }
   updateMarginSentenceUI();
   renderOfferBook();
   refreshNudgeBanner();

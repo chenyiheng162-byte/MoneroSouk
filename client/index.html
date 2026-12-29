@@ -33,11 +33,11 @@
             <span id="conn-dot" class="dot"></span>
             <bdi id="tor-pill" class="tor-badge hidden" data-i18n="tor_badge">Tor</bdi>
           </span>
-          <button id="nym-pill" class="nym-pill" type="button" aria-label="Profile">
+          <button id="nym-pill" class="nym-pill" type="button" data-i18n-aria="profile_title" aria-label="Profile">
             <span id="top-avatar" class="avatar-slot" aria-hidden="true"></span>
             <bdi id="top-nym-text">...</bdi>
           </button>
-          <button id="btn-gear" class="gear" type="button" aria-label="Settings">&#9881;</button>
+          <button id="btn-gear" class="gear" type="button" data-i18n-aria="settings_title" aria-label="Settings">&#9881;</button>
         </div>
       </header>
 
@@ -62,7 +62,7 @@
               <span class="entry-title" data-i18n="home_see_offers">See Offers</span>
               <span class="entry-arrow" aria-hidden="true"></span>
             </button>
-            <button class="info-btn" type="button" data-info-key="home_see_offers_info" aria-label="Info">i</button>
+            <button class="info-btn" type="button" data-info-key="home_see_offers_info" data-i18n-aria="aria_info" aria-label="More information">i</button>
           </div>
 
           <div class="entry-card">
@@ -70,7 +70,7 @@
               <span class="entry-title" data-i18n="home_create_offer">Create Offer</span>
               <span class="entry-arrow" aria-hidden="true"></span>
             </button>
-            <button class="info-btn" type="button" data-info-key="home_create_offer_info" aria-label="Info">i</button>
+            <button class="info-btn" type="button" data-info-key="home_create_offer_info" data-i18n-aria="aria_info" aria-label="More information">i</button>
           </div>
         </div>
       </section>
@@ -130,7 +130,7 @@
         <div id="take-win-2" class="wiz-window hidden">
           <div class="title-row">
             <h2 class="wiz-title" data-i18n="take_step2_title">Enter Trade Amount</h2>
-            <button class="info-btn" type="button" data-info-key="take_fee_info" aria-label="Info">i</button>
+            <button class="info-btn" type="button" data-info-key="take_fee_info" data-i18n-aria="aria_info" aria-label="More information">i</button>
           </div>
 
           <label class="fld">
@@ -146,7 +146,7 @@
           <div class="fld">
             <div class="title-row">
               <span data-i18n="take_commit_lbl">Your Response Window After Acceptance</span>
-              <button class="info-btn" type="button" data-info-key="take_commit_info" aria-label="Info">i</button>
+              <button class="info-btn" type="button" data-info-key="take_commit_info" data-i18n-aria="aria_info" aria-label="More information">i</button>
             </div>
             <select id="sel-commit-window">
               <option value="30">30 min</option>
@@ -193,7 +193,7 @@
           <div id="take-review-summary" class="summary"></div>
           <div class="title-row">
             <span class="sub" data-i18n="lbl_sec_deposit">Refundable Security Deposit</span>
-            <button class="info-btn" type="button" data-info-key="take_fee_info" aria-label="Info">i</button>
+            <button class="info-btn" type="button" data-info-key="take_fee_info" data-i18n-aria="aria_info" aria-label="More information">i</button>
           </div>
           <button id="btn-start" class="btn-primary" type="button" data-i18n="udl_start_trade">Start Trade</button>
         </div>
@@ -246,7 +246,7 @@
           <div id="wrap-mk-custom-fields" class="drawer-body hidden">
             <div class="title-row">
               <span class="sub" data-i18n="make_custom_name_lbl">Custom Method Name (UPPERCASE)</span>
-              <button class="info-btn" type="button" data-info-key="make_custom_info" aria-label="Info">i</button>
+              <button class="info-btn" type="button" data-info-key="make_custom_info" data-i18n-aria="aria_info" aria-label="More information">i</button>
             </div>
             <input id="mk-custom-rail" type="text" dir="ltr" maxlength="40" placeholder="GOLD BULLION" spellcheck="false" />
             <label class="fld">
@@ -272,9 +272,9 @@
           <div class="fld">
             <span data-i18n="make_pct_lbl">Adjustment vs Market</span>
             <div class="pct-stepper">
-              <button id="btn-pct-down" class="pct-arrow" type="button" aria-label="Decrease by 0.1 percent">&#9660;</button>
+              <button id="btn-pct-down" class="pct-arrow" type="button" data-i18n-aria="aria_pct_down" aria-label="Decrease by 0.1 percent">&#9660;</button>
               <input id="mk-pct-input" type="number" step="0.1" value="1.5" dir="ltr" />
-              <button id="btn-pct-up" class="pct-arrow" type="button" aria-label="Increase by 0.1 percent">&#9650;</button>
+              <button id="btn-pct-up" class="pct-arrow" type="button" data-i18n-aria="aria_pct_up" aria-label="Increase by 0.1 percent">&#9650;</button>
             </div>
           </div>
 
@@ -289,7 +289,7 @@
         <div id="make-win-4" class="wiz-window hidden">
           <div class="title-row">
             <h2 class="wiz-title" data-i18n="make_step4_title">Set Monero Amount Limits</h2>
-            <button class="info-btn" type="button" data-info-key="make_whole_fiat_info" aria-label="Info">i</button>
+            <button class="info-btn" type="button" data-info-key="make_whole_fiat_info" data-i18n-aria="aria_info" aria-label="More information">i</button>
           </div>
 
           <div class="row2">
@@ -412,7 +412,7 @@
           <button id="btn-toggle-chat" class="btn-ghost small" type="button" data-i18n="room_chat_btn">Encrypted Chat</button>
         </div>
 
-        <div id="room-stepper" class="stepper" aria-label="Trade Progress">
+        <div id="room-stepper" class="stepper" data-i18n-aria="aria_trade_progress" aria-label="Trade progress">
           <span id="step-pill-1" class="step-pill active" data-i18n="room_step1">1. Match</span>
           <span id="step-pill-2" class="step-pill" data-i18n="room_step2">2. Lock XMR</span>
           <span id="step-pill-3" class="step-pill" data-i18n="room_step3">3. Payment</span>
@@ -428,7 +428,7 @@
           </div>
           <div id="chat-log" class="chat-log" aria-live="polite"></div>
           <div class="chat-compose">
-            <input id="inp-chat-text" type="text" maxlength="2000" placeholder="Message..." />
+            <input id="inp-chat-text" type="text" maxlength="2000" data-i18n-ph="chat_msg_ph" placeholder="Message..." />
             <button id="btn-chat-send" class="btn-primary small" type="button">Send</button>
           </div>
           <div id="wrap-receipt" class="fld">
@@ -474,7 +474,7 @@
           <div id="wrap-deposit-txid" class="fld">
             <div class="title-row">
               <span id="lbl-seller-txid" data-i18n="room_txid_lbl">Paste Monero Deposit Transaction ID</span>
-              <button class="info-btn" type="button" data-info-key="room_txid_info" aria-label="Info">i</button>
+              <button class="info-btn" type="button" data-info-key="room_txid_info" data-i18n-aria="aria_info" aria-label="More information">i</button>
             </div>
             <input id="inp-deposit-txid" type="text" dir="ltr" placeholder="64-character Monero transaction ID" spellcheck="false" />
             <label id="wrap-buyer-txid" class="fld">
@@ -533,7 +533,7 @@
 
           <div id="wrap-review-form" class="drawer-body">
             <strong data-i18n="room_rate_title">Rate Counterparty and Add Endorsement</strong>
-            <div id="star-picker" class="star-row" role="radiogroup" aria-label="Star rating">
+            <div id="star-picker" class="star-row" role="radiogroup" data-i18n-aria="aria_star_rating" aria-label="Star rating">
               <button class="star-btn active" type="button" data-stars="1">&#9733;</button>
               <button class="star-btn active" type="button" data-stars="2">&#9733;</button>
               <button class="star-btn active" type="button" data-stars="3">&#9733;</button>
@@ -681,16 +681,16 @@
               </div>
               <label id="wrap-pm-holder" class="fld">
                 <span data-i18n="pm_holder_lbl">Account Holder (First Name + Last Initial or Full Name)</span>
-                <input id="inp-bank-holder" type="text" maxlength="120" placeholder="e.g. Samuel W or Samuel Wilson" spellcheck="false" />
+                <input id="inp-bank-holder" type="text" maxlength="120" data-i18n-ph="pm_holder_ph" placeholder="e.g. Clint E or Clint Eastwood" spellcheck="false" />
               </label>
               <label class="fld">
                 <span data-i18n="pm_details_lbl">Payment Details for Counterparty</span>
-                <textarea id="inp-pm-details" rows="2" maxlength="500" placeholder="IBAN, account number, handle, or instructions"></textarea>
+                <textarea id="inp-pm-details" rows="2" maxlength="500" data-i18n-ph="pm_details_ph" placeholder="IBAN, account number, handle, or instructions"></textarea>
               </label>
               <small class="sub" data-i18n="pm_address_tip">Privacy tip: If a transfer requires an address, use your bank branch address instead of your home address when allowed.</small>
 
               <div id="wrap-pm-fraud-warn" class="nudge">
-                <p id="pm-fraud-warn-text" class="sub" data-i18n="pm_fraud_warn">Enter at least your First Name and Last Initial (e.g. Samuel W) matching the name your bank or payment app shows during or after the transfer. If it does not match, the seller must not release Monero and you may lose your security deposit.</p>
+                <p id="pm-fraud-warn-text" class="sub" data-i18n="pm_fraud_warn">Enter at least your First Name and Last Initial (e.g. Clint E) matching the name your bank or payment app shows during or after the transfer. If it does not match, the seller must not release Monero and you may lose your security deposit.</p>
                 <label class="chk-row">
                   <input id="chk-pm-ack" type="checkbox" />
                   <span data-i18n="pm_ack_chk">I confirm this name matches my payment account and understand the deposit rule.</span>
@@ -716,7 +716,7 @@
         <details id="shelf-language" class="shelf" data-shelf="2">
           <summary data-i18n="shelf_language">Language</summary>
           <div class="drawer-body">
-            <select id="sel-lang" aria-label="Language">
+            <select id="sel-lang" data-i18n-aria="shelf_language" aria-label="Language">
               <option value="en">English</option>
               <option value="es">Español</option>
               <option value="pt">Português</option>
@@ -822,7 +822,7 @@
       </section>
 
       <!-- Quiet Bottom Navigation Bar -->
-      <nav id="bottom-nav" class="bottom-nav" aria-label="Main">
+      <nav id="bottom-nav" class="bottom-nav" data-i18n-aria="aria_main_nav" aria-label="Main navigation">
         <button id="nav-home" class="bnav-btn active" type="button">
           <span data-i18n="nav_home">Home</span>
         </button>

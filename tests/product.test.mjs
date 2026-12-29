@@ -4040,7 +4040,7 @@ test("51: v0.3.0-beta.1 lit-candle icon, payment buckets, two-timer bank holds, 
     () => createPaymentBucket({
       railId: "SEPA",
       currency: "EUR",
-      holderName: "Jane M Doe",
+      holderName: "Clint Eastwood",
       accountDetails: "IBAN DE89370400440532013000",
       acknowledgeNameMatchWarning: false,
       saltHex: "aa".repeat(16),
@@ -4051,14 +4051,14 @@ test("51: v0.3.0-beta.1 lit-candle icon, payment buckets, two-timer bank holds, 
   const bkt = await createPaymentBucket({
     railId: "SEPA",
     currency: "EUR",
-    holderName: "Jane M Doe",
+    holderName: "Clint Eastwood",
     accountDetails: "IBAN DE89370400440532013000",
     acknowledgeNameMatchWarning: true,
     saltHex: "aa".repeat(16),
     nowSec: 1_700_000_000
   });
   const payload = buildProtocolPaymentPayload({ bucket: bkt, nowSec: 1_700_000_000 + 10 * 86400 });
-  assert.equal(payload.committedHolderName, "JANE M DOE");
+  assert.equal(payload.committedHolderName, "CLINT EASTWOOD");
   assert.equal(payload.accountAgeDays, 10);
   assert.ok(payload.counterpartyWarning.includes("committedHolderName"));
 
@@ -4244,10 +4244,10 @@ test("53: v0.3.0-beta.1 cypherpunk /plain/ portal (zero NIP jargon, CLI download
     );
     const added = JSON.parse(execFileSync(cliBin, [
       "pay-account", "add", "--seed", seedHex, "--accounts", acctFile,
-      "--rail", "SEPA Instant", "--currency", "EUR", "--holder", "Jane M Doe",
+      "--rail", "SEPA Instant", "--currency", "EUR", "--holder", "Clint Eastwood",
       "--details", "IBAN DE89370400440532013000", "--ack-warning", "--json"
     ], { encoding: "utf8" }));
-    assert.equal(added.holder_name, "JANE M DOE");
+    assert.equal(added.holder_name, "CLINT EASTWOOD");
 
     assert.throws(
       () => execFileSync(cliBin, [
@@ -5977,10 +5977,10 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
   assert.equal(classifyPaymentRailForNameWarning("CUSTOM: PAYPAL"), "CUSTOM");
 
   // 3) First Name + Last Initial matching
-  assert.equal(namesMatchFirstAndLastInitial("SAMUEL W", "Samuel Wilson"), true);
-  assert.equal(namesMatchFirstAndLastInitial("Samuel J. Wilson", "SAMUEL W."), true);
-  assert.equal(namesMatchFirstAndLastInitial("SAMUEL W", "Samuel Miller"), false);
-  assert.equal(namesMatchFirstAndLastInitial("DAVID W", "Samuel Wilson"), false);
+  assert.equal(namesMatchFirstAndLastInitial("CLINT E", "Clint Eastwood"), true);
+  assert.equal(namesMatchFirstAndLastInitial("Clint J. Eastwood", "CLINT E."), true);
+  assert.equal(namesMatchFirstAndLastInitial("CLINT E", "Clint Miller"), false);
+  assert.equal(namesMatchFirstAndLastInitial("DAVID E", "Clint Eastwood"), false);
 
   // 4) Identical maker offers collapse to newest card while distinct offers remain
   const wasmBytes = fs.readFileSync(path.join(ROOT, "client", "monero_2of3.wasm"));
@@ -6028,8 +6028,8 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
   const bkt = await createPaymentBucket({
     railId: "CUSTOM: PAYPAL",
     currency: "USD",
-    holderName: "Samuel W",
-    accountDetails: "paypal.me/samuelw",
+    holderName: "Clint E",
+    accountDetails: "paypal.me/clinte",
     acknowledgeNameMatchWarning: true,
     saltHex: "aa".repeat(16),
     nowSec: now0
@@ -6760,12 +6760,12 @@ test("71: Issue #37 money fixes (wallet edit & publish snapshot, currency-scoped
 
   // 2a) EUR Wise offer selects EUR Wise bucket (ignoring newer USD Wise bucket)
   const eurWise = await receipt.createPaymentBucket({
-    railId: "Wise", currency: "EUR", holderName: "Jane Doe",
+    railId: "Wise", currency: "EUR", holderName: "Clint Eastwood",
     accountDetails: "EUR IBAN BE71096123456769", acknowledgeNameMatchWarning: true,
     saltHex: "11".repeat(16), nowSec: 1_760_000_100
   });
   const usdWise = await receipt.createPaymentBucket({
-    railId: "Wise", currency: "USD", holderName: "Jane Doe",
+    railId: "Wise", currency: "USD", holderName: "Clint Eastwood",
     accountDetails: "USD Routing 026073150 Acct 999", acknowledgeNameMatchWarning: true,
     saltHex: "22".repeat(16), nowSec: 1_760_000_900
   });
@@ -7042,12 +7042,12 @@ test("72: Issue #37 account/offer fixes (#5-#8) & PR #34 polish (signed-account 
   {
     const nowSec = Math.floor(Date.now() / 1000);
     const oldVerified = await receipt.createPaymentBucket({
-      railId: "SEPA", currency: "EUR", holderName: "Jane Doe",
+      railId: "SEPA", currency: "EUR", holderName: "Clint Eastwood",
       accountDetails: "DE89370400440532013000", acknowledgeNameMatchWarning: true,
       saltHex: "31".repeat(16), nowSec: nowSec - 30 * 86400
     });
     const newerUnsigned = await receipt.createPaymentBucket({
-      railId: "SEPA", currency: "EUR", holderName: "Jane Doe",
+      railId: "SEPA", currency: "EUR", holderName: "Clint Eastwood",
       accountDetails: "NL91ABNA0417164300", acknowledgeNameMatchWarning: true,
       saltHex: "32".repeat(16), nowSec: nowSec - 3600
     });
@@ -7289,27 +7289,27 @@ test("73: Batch 5 payment UX (PayPal on 20 fiat currencies, universal strict dup
 
   // 4) Boot migration preserves salts & hashes on legacy CUSTOM -> catalog upgrade and Wise/Revolut multi-currency merge
   const legacyPaypal = await receipt.createPaymentBucket({
-    railId: "CUSTOM: PAYPAL", currency: "USD", holderName: "Jane Doe",
-    accountDetails: "paypal.me/janedoe", acknowledgeNameMatchWarning: true,
+    railId: "CUSTOM: PAYPAL", currency: "USD", holderName: "Clint Eastwood",
+    accountDetails: "paypal.me/clinteastwood", acknowledgeNameMatchWarning: true,
     saltHex: "11".repeat(16), nowSec: 1_760_000_100
   });
   const legacyRevEur = await receipt.createPaymentBucket({
-    railId: "Revolut", currency: "EUR", holderName: "Jane Doe",
-    accountDetails: "@janedoe_rev", acknowledgeNameMatchWarning: true,
+    railId: "Revolut", currency: "EUR", holderName: "Clint Eastwood",
+    accountDetails: "@clinteastwood_rev", acknowledgeNameMatchWarning: true,
     saltHex: "22".repeat(16), nowSec: 1_760_000_200
   });
   const legacyRevUsd = await receipt.createPaymentBucket({
-    railId: "Revolut (USD)", currency: "USD", holderName: "Jane Doe",
-    accountDetails: "@janedoe_rev", acknowledgeNameMatchWarning: true,
+    railId: "Revolut (USD)", currency: "USD", holderName: "Clint Eastwood",
+    accountDetails: "@clinteastwood_rev", acknowledgeNameMatchWarning: true,
     saltHex: "33".repeat(16), nowSec: 1_760_000_500
   });
   const legacyWiseEur = await receipt.createPaymentBucket({
-    railId: "Wise", currency: "EUR", holderName: "Jane Doe",
+    railId: "Wise", currency: "EUR", holderName: "Clint Eastwood",
     accountDetails: "EUR IBAN BE71096123456769", acknowledgeNameMatchWarning: true,
     saltHex: "44".repeat(16), nowSec: 1_760_000_300
   });
   const legacyWiseUsdDiff = await receipt.createPaymentBucket({
-    railId: "Wise", currency: "USD", holderName: "Jane Doe",
+    railId: "Wise", currency: "USD", holderName: "Clint Eastwood",
     accountDetails: "USD Routing 026073150 Acct 999", acknowledgeNameMatchWarning: true,
     saltHex: "55".repeat(16), nowSec: 1_760_000_400
   });
@@ -7347,7 +7347,7 @@ test("73: Batch 5 payment UX (PayPal on 20 fiat currencies, universal strict dup
   // 5) Multi-currency Revolut account matches EUR/GBP/USD, excludes JPY, and payload sends chosen currency only
   const multiRev = await receipt.createPaymentBucket({
     railId: "Revolut", currency: "EUR", currencies: ["EUR", "GBP", "USD"],
-    holderName: "Jane Doe", accountDetails: "@janedoe_rev",
+    holderName: "Clint Eastwood", accountDetails: "@clinteastwood_rev",
     acknowledgeNameMatchWarning: true, saltHex: "66".repeat(16), nowSec: 1_760_000_600
   });
   assert.deepEqual(multiRev.currencies, ["EUR", "GBP", "USD"]);
@@ -7406,7 +7406,7 @@ test("73: Batch 5 payment UX (PayPal on 20 fiat currencies, universal strict dup
   $("pm-currency").value = "USD";
   $("pm-rail").value = "OTHER";
   $("pm-custom-rail").value = "ZELLE";
-  $("inp-bank-holder").value = "Jane Doe";
+  $("inp-bank-holder").value = "Clint Eastwood";
   $("inp-pm-details").value = "jane@example.com";
   $("chk-pm-ack").checked = true;
   await handlers.savePm();
@@ -7418,8 +7418,8 @@ test("73: Batch 5 payment UX (PayPal on 20 fiat currencies, universal strict dup
   $("pm-currency").value = "EUR";
   $("pm-rail").value = "Revolut";
   $("pm-multi-cur-box")._checked = [{ value: "EUR" }, { value: "GBP" }, { value: "USD" }, { value: "CAD" }];
-  $("inp-bank-holder").value = "Jane Doe";
-  $("inp-pm-details").value = "@janedoe_rev";
+  $("inp-bank-holder").value = "Clint Eastwood";
+  $("inp-pm-details").value = "@clinteastwood_rev";
   $("chk-pm-ack").checked = true;
   await handlers.savePm();
   assert.equal(pmBuckets.length, 1, "updated existing Revolut account in place");
@@ -7427,9 +7427,93 @@ test("73: Batch 5 payment UX (PayPal on 20 fiat currencies, universal strict dup
   assert.equal(pmBuckets[0].accountCommitmentHex, multiRev.accountCommitmentHex, "re-saving same details kept original salt & hash");
 
   // Saving Revolut with DIFFERENT details creates a new account with a new salt & hash
-  $("inp-pm-details").value = "@janedoe_second";
+  $("inp-pm-details").value = "@clinteastwood_second";
   await handlers.savePm();
   assert.equal(pmBuckets.length, 2, "changed details creates a distinct new account");
   assert.notEqual(pmBuckets[0].accountCommitmentHex, multiRev.accountCommitmentHex, "changed details gets new hash and starts unsigned");
+});
+
+test("74: Batch 6 i18n & placeholders (Clint Eastwood everywhere, 26-language form hints & translated aria-labels)", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { applyDocumentDirection } = await import("../client/lib/rtl.mjs");
+  const html = fs.readFileSync(path.join(ROOT, "client/index.html"), "utf8");
+  const receiptSrc = fs.readFileSync(path.join(ROOT, "client/lib/receipt.mjs"), "utf8");
+  const en = JSON.parse(fs.readFileSync(path.join(ROOT, "client/i18n/en.json"), "utf8"));
+  const es = JSON.parse(fs.readFileSync(path.join(ROOT, "client/i18n/es.json"), "utf8"));
+  const ja = JSON.parse(fs.readFileSync(path.join(ROOT, "client/i18n/ja.json"), "utf8"));
+  const cliDoc = fs.readFileSync(path.join(ROOT, "docs/CLI.md"), "utf8");
+
+  for (const [label, src] of [
+    ["client/index.html", html],
+    ["client/lib/receipt.mjs", receiptSrc],
+    ["client/i18n/en.json", JSON.stringify(en)],
+    ["docs/CLI.md", cliDoc]
+  ]) {
+    assert.equal(/\b(?:samuel|jane)\b/i.test(src), false, `${label} still has old placeholder name`);
+  }
+  assert.ok(html.includes("Clint E or Clint Eastwood"), "index.html uses Clint Eastwood placeholder");
+  assert.ok(en.pm_fraud_warn.includes("Clint E"), "en.json warning uses Clint E");
+  assert.ok(receiptSrc.includes("Clint E"), "receipt.mjs warning uses Clint E");
+  assert.ok(cliDoc.includes("CLINT EASTWOOD"), "docs/CLI.md uses CLINT EASTWOOD");
+
+  for (const attr of [
+    'data-i18n-ph="pm_holder_ph"',
+    'data-i18n-ph="pm_details_ph"',
+    'data-i18n-ph="chat_msg_ph"',
+    'data-i18n-aria="profile_title"',
+    'data-i18n-aria="settings_title"',
+    'data-i18n-aria="shelf_language"',
+    'data-i18n-aria="aria_info"',
+    'data-i18n-aria="aria_pct_down"',
+    'data-i18n-aria="aria_pct_up"',
+    'data-i18n-aria="aria_star_rating"',
+    'data-i18n-aria="aria_trade_progress"',
+    'data-i18n-aria="aria_main_nav"'
+  ]) {
+    assert.ok(html.includes(attr), `client/index.html missing ${attr}`);
+  }
+
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const phEl = {
+    attrs: { "data-i18n-ph": "pm_holder_ph" },
+    placeholder: "",
+    getAttribute(k) { return this.attrs[k]; },
+    setAttribute(k, v) { this.attrs[k] = v; if (k === "placeholder") this.placeholder = v; }
+  };
+  const ariaEl = {
+    attrs: { "data-i18n-aria": "settings_title", "aria-label": "Settings" },
+    getAttribute(k) { return this.attrs[k]; },
+    setAttribute(k, v) { this.attrs[k] = v; }
+  };
+  const doc = {
+    documentElement: {},
+    querySelectorAll(sel) {
+      if (sel === "[data-i18n-ph]") return [phEl];
+      if (sel === "[data-i18n-aria]") return [ariaEl];
+      return [];
+    }
+  };
+  const noop = () => {};
+  const load = runInNewContext(
+    app.slice(app.indexOf("const ALLOWED_LANGS"), app.indexOf("function refreshNudgeBanner(")) + "\nloadLocale",
+    {
+      currentLang: "en",
+      strings: {},
+      document: doc,
+      applyDocumentDirection,
+      $: () => ({ value: "en" }),
+      lsSet: noop,
+      fetch: async (url) => ({ json: async () => (url.includes("ja.json") ? ja : es) }),
+      updateMarginSentenceUI: noop,
+      renderOfferBook: noop,
+      refreshNudgeBanner: noop
+    }
+  );
+  await load("es");
+  assert.equal(phEl.placeholder, es.pm_holder_ph, "Spanish placeholder applied");
+  assert.equal(ariaEl.attrs["aria-label"], es.settings_title, "Spanish aria-label applied");
+  await load("ja");
+  assert.equal(phEl.placeholder, ja.pm_holder_ph, "Japanese placeholder applied");
+  assert.equal(ariaEl.attrs["aria-label"], ja.settings_title, "Japanese aria-label applied");
 });
 

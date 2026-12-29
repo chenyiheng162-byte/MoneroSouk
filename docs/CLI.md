@@ -53,7 +53,7 @@ Anonymous methods such as Cash in Person and Cardless ATM require no personal de
 monerosouk --tor 127.0.0.1:9050 pay-account add \
   --rail "SEPA Instant" \
   --currency EUR \
-  --holder "JANE M DOE" \
+  --holder "CLINT EASTWOOD" \
   --details "IBAN DE89370400440532013000" \
   --ack-warning
 

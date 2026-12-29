@@ -104,7 +104,7 @@ export async function verifyBankSenderAgainstCommitment({
 
 export const PAYMENT_BUCKET_FORMAT = "monerosouk-payment-bucket-v1";
 export const PAYMENT_NAME_MATCH_WARNING =
-  "Enter at least your First Name and Last Initial (e.g. Samuel W) matching the name your bank or payment app shows during or after the transfer. If it does not match, the seller must not release Monero and you may lose your security deposit.";
+  "Enter at least your First Name and Last Initial (e.g. Clint E) matching the name your bank or payment app shows during or after the transfer. If it does not match, the seller must not release Monero and you may lose your security deposit.";
 export const PAYMENT_CUSTOM_NAME_WARNING =
   "If this custom method is a bank transfer or payment app that shows a name (such as PayPal, PayPay, Wise, or Revolut), enter at least your First Name and Last Initial matching the account. New accounts start at a 0.2 XMR buy cap until 1 signed trade plus 7 days post-trade.";
 
