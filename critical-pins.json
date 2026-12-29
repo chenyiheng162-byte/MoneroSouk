@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "owner": "expatri0tic",
+  "note": "Any change here requires explicit owner approval (PR comment CRITICAL-APPROVED) and a migration note.",
+  "pins": [
+    {
+      "label": "mainnet fee address",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const MAINNET_FEE_ADDRESS = \"85EV6M5kTmkBpaSctZuGVcZ429VcJvgvAYsMaVchp4PLZTSxPF8VXir1QjcuwPWp8Y74vVtQH9h4bLQUWef2dQJsCXxLM4f\";"
+    },
+    {
+      "label": "stagenet fee address",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const STAGENET_FEE_ADDRESS = \"54SYHiF6rYd6ZxrxBFzobgXRVWeMvwCXvdPREvGNb6X5N5LrYdBM2mSJhzPo9SR2VzXPJPRv1wBsu8AbZFAfc8wQNqC78Et\";"
+    },
+    {
+      "label": "protocol fee address aliases mainnet",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const PROTOCOL_FEE_ADDRESS = MAINNET_FEE_ADDRESS;"
+    },
+    {
+      "label": "protocol fee bps bigint",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const PROTOCOL_FEE_BPS = 100n;"
+    },
+    {
+      "label": "protocol fee bps number",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const PROTOCOL_FEE_BPS_NUM = 100;"
+    },
+    {
+      "label": "protocol max trade",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const MAX_PROTOCOL_TRADE_XMR = 10_000;"
+    },
+    {
+      "label": "unsigned account cap",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const UNSIGNED_BANK_ACCOUNT_MAX_XMR = 0.2;"
+    },
+    {
+      "label": "tier0 max xmr",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const TIER0_MAX_XMR = 0.15;"
+    },
+    {
+      "label": "tier0 max piconero",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const TIER0_MAX_PICONERO = 150_000_000_000n;"
+    },
+    {
+      "label": "minimum deposit bps",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const MIN_DEPOSIT_BPS = 1500;"
+    },
+    {
+      "label": "maximum deposit bps",
+      "file": "client/lib/protocol.mjs",
+      "contains": "export const MAX_DEPOSIT_BPS = 3000;"
+    },
+    {
+      "label": "contract fee address check",
+      "file": "client/lib/protocol.mjs",
+      "contains": "if (out.protocolFeeAddress !== MAINNET_FEE_ADDRESS) throw new Error(\"BAD_PROTOCOL_FEE_ADDRESS\");"
+    },
+    {
+      "label": "contract fee bps check",
+      "file": "client/lib/protocol.mjs",
+      "contains": "if (out.feeBps !== PROTOCOL_FEE_BPS_NUM) throw new Error(\"BAD_FEE_BPS\");"
+    },
+    {
+      "label": "bootstrap owner npub",
+      "file": "client/lib/nostr_client.mjs",
+      "contains": "export const BOOTSTRAP_OWNER_NPUB = \"npub138xw4ym33jw06g0u2mesxlmgj2esgecrpwnlrcy9v503hh6wqzmscakdee\";"
+    },
+    {
+      "label": "bootstrap owner pubkey",
+      "file": "client/lib/nostr_client.mjs",
+      "contains": "export const BOOTSTRAP_OWNER_PUBKEY = \"89ccea93718c9cfd21fc56f3037f6892b30467030ba7f1e085651f1bdf4e00b7\";"
+    },
+    {
+      "label": "default sentinel npub",
+      "file": "client/lib/nostr_client.mjs",
+      "contains": "export const DEFAULT_SENTINEL_NPUB = \"npub1xn0t039kdrfgvny7ytnfjwwtf62dq0cff8vr6fjp0a9c0wukhlpqaqja3z\";"
+    },
+    {
+      "label": "default sentinel pubkey",
+      "file": "client/lib/nostr_client.mjs",
+      "contains": "export const DEFAULT_SENTINEL_PUBKEY = \"34deb7c4b668d2864c9e22e69939cb4e94d03f0949d83d26417f4b87bb96bfc2\";"
+    },
+    {
+      "label": "pinned arbiter fee address",
+      "file": "client/app.js",
+      "contains": "feeAddress: PROTOCOL_FEE_ADDRESS"
+    },
+    {
+      "label": "pinned arbiter pubkey",
+      "file": "client/app.js",
+      "contains": "pubHex: DEFAULT_SENTINEL_PUBKEY"
+    }
+  ]
+}

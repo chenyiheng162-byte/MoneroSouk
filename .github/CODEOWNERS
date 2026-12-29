@@ -1,0 +1,26 @@
+# Critical MoneroSouk paths require @expatri0tic review and CRITICAL-APPROVED comment
+/critical-pins.json @expatri0tic
+/client/lib/protocol.mjs @expatri0tic
+/client/lib/arbiter_desk.mjs @expatri0tic
+/client/lib/maker_desk.mjs @expatri0tic
+/client/lib/trade_room.mjs @expatri0tic
+/client/lib/nostr_client.mjs @expatri0tic
+/client/lib/chain_sync.mjs @expatri0tic
+/client/lib/rpc_guard.mjs @expatri0tic
+/client/lib/signer_abi.mjs @expatri0tic
+/client/lib/receipt.mjs @expatri0tic
+/client/lib/wasm_signer_runtime.mjs @expatri0tic
+/client/vault-worker.js @expatri0tic
+/client/app.js @expatri0tic
+/client/sw.js @expatri0tic
+/client/monero_2of3.wasm @expatri0tic
+/rust-signer/ @expatri0tic
+/rust-cli/ @expatri0tic
+/android/app/src/main/java/ @expatri0tic
+/SHA256SUMS.json @expatri0tic
+/SHA256SUMS.json.asc @expatri0tic
+/scripts/ @expatri0tic
+/.github/ @expatri0tic
+/packaging/ @expatri0tic
+/fastlane/ @expatri0tic
+/site/.well-known/ @expatri0tic
