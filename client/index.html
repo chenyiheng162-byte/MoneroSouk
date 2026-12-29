@@ -86,6 +86,7 @@
           <button id="btn-side-buy" class="sw active" type="button" data-i18n="side_buy">Buy Monero</button>
           <button id="btn-side-sell" class="sw" type="button" data-i18n="side_sell">Sell Monero</button>
         </div>
+        <p id="flt-side-hint" class="sub">Tabs match what you want to do right now: a posted Buy Monero offer appears under Sell Monero for peers selling to you.</p>
 
         <div class="row2">
           <details id="flt-currency-drawer" class="multi-drop">
@@ -260,6 +261,7 @@
         <!-- Make Window 3: Price & .1% Arrows (Zero Sliders, APK vs Web Dimensions) -->
         <div id="make-win-3" class="wiz-window hidden">
           <h2 class="wiz-title" data-i18n="make_step3_title">Set Your Price</h2>
+          <div id="mk-oracle-warn" class="nudge hidden" role="status">Live market rate unavailable (showing fallback sample rate). Reconnect before publishing so your offer is not mispriced.</div>
           <label class="fld">
             <span id="lbl-mk-nominal" data-i18n="make_nominal_lbl">Price per 1 XMR</span>
             <input id="mk-nominal-price" type="number" min="0.00000001" step="any" dir="ltr" />

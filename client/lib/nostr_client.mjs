@@ -499,9 +499,11 @@ export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, 
       })
   );
   await Promise.all(perRelay);
-  if (requireResponse && !completed && !eventsById.size) throw new Error("NO_RELAY_RESPONSE");
   const all = [...eventsById.values()];
-  if (typeof verifyEvent !== "function") return all;
+  if (typeof verifyEvent !== "function") {
+    if (requireResponse && !completed && !all.length) throw new Error("NO_RELAY_RESPONSE");
+    return all;
+  }
   const out = [];
   const seen = new Set();
   for (const ev of all) {
@@ -510,6 +512,9 @@ export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, 
       seen.add(ev.id);
       out.push(ev);
     }
+  }
+  if (requireResponse && ((!completed && !out.length) || (all.length > 0 && !out.length))) {
+    throw new Error("NO_RELAY_RESPONSE");
   }
   return out;
 }

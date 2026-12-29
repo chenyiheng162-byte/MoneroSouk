@@ -24,9 +24,8 @@ import {
   PROTOCOL_FEE_BPS_NUM,
   PROTOCOL_FEE_ADDRESS,
   MAINNET_FEE_ADDRESS,
-  MAX_BETA_TRADE_XMR,
-  MAX_BETA_TRADE_PICONERO,
-  enforceBetaTradeCap,
+  MAX_PROTOCOL_TRADE_XMR,
+  MAX_PROTOCOL_TRADE_PICONERO,
   isMainnetAddress,
   computeProtectedRate,
   computeCurrencyJitter,
@@ -214,11 +213,11 @@ test("01: RFC 8032 Ed25519 bit-for-bit vector & pinned Slot #3 Arbiter authentic
   );
 });
 
-test("02: mandatory 1.00% taker-pays protocol fee split (0% maker, no opt-in, fixed mainnet fee address, 1 XMR beta cap) + 2-of-3 settlement", () => {
+test("02: mandatory 1.00% taker-pays protocol fee split (0% maker, no opt-in, fixed mainnet fee address, 10000 XMR protocol cap) + 2-of-3 settlement", () => {
   assert.equal(PROTOCOL_FEE_BPS_NUM, 100);
   assert.equal(PROTOCOL_FEE_ADDRESS, MAINNET_FEE_ADDRESS);
-  assert.equal(MAX_BETA_TRADE_XMR, 1);
-  assert.equal(MAX_BETA_TRADE_PICONERO, PICONERO);
+  assert.equal(MAX_PROTOCOL_TRADE_XMR, 10_000);
+  assert.equal(MAX_PROTOCOL_TRADE_PICONERO, 10_000n * PICONERO);
   assert.equal(isMainnetAddress(MAINNET_FEE_ADDRESS), true);
   assert.equal(isMainnetAddress(MAINNET_RECIPIENT), true);
   assert.equal(isMainnetAddress("54SYHiF6rYd6ZxrxBFzobgXRVWeMvwCXvdPREvGNb6X5N5LrYdBM2mSJhzPo9SR2VzXPJPRv1wBsu8AbZFAfc8wQNqC78Et"), false);
@@ -257,10 +256,6 @@ test("02: mandatory 1.00% taker-pays protocol fee split (0% maker, no opt-in, fi
       recipientAddr: MAINNET_RECIPIENT
     }),
     /TRADE_LIMIT_EXCEEDED/
-  );
-  assert.throws(
-    () => enforceBetaTradeCap({ principalPiconero: PICONERO + 1n }),
-    /BETA_TRADE_CAP_EXCEEDED/
   );
   assert.throws(
     () => computeProtocolSplit({
@@ -6943,6 +6938,304 @@ test("71: Issue #37 money fixes (wallet edit & publish snapshot, currency-scoped
     assert.ok(makerRec, "maker accepted valid proposal within 2% oracle drift");
     assert.equal(makerRec.jitter.exactAmountToSend, takerJitter.exactAmountToSend, "buyer and seller exactAmountToSend match identically");
     assert.equal(makerRec.protocolBucketPayload.accountDetails, eurWise.accountDetails, "maker attached EUR Wise account, not newer USD Wise account");
+  }
+});
+
+test("72: Issue #37 account/offer fixes (#5-#8) & PR #34 polish (signed-account persistence, trust-ranked eligibility, Unicode rails, edited-rail cancellation, verified-only relay count, live-oracle publish gate, Step 6 preview & friendly errors)", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const receipt = await import("../client/lib/receipt.mjs");
+  const book = await import("../client/lib/nostr_client.mjs");
+  const transport = await import("../client/lib/nostr_transport.mjs");
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const mkAddr = async (a, b) => (await signer("ENCODE_ADDRESS", {
+    net: 0,
+    spendPubHex: (await signer("DKG_ID_PUB", { idPrivHex: a.repeat(32) })).pubHex,
+    viewScalarHex: b.repeat(32)
+  })).address;
+
+  // 1) Dead 1 XMR cap exports removed from protocol.mjs
+  assert.equal("MAX_BETA_TRADE_XMR" in protocol, false, "dead MAX_BETA_TRADE_XMR removed");
+  assert.equal("MAX_BETA_TRADE_PICONERO" in protocol, false, "dead MAX_BETA_TRADE_PICONERO removed");
+  assert.equal("enforceBetaTradeCap" in protocol, false, "dead enforceBetaTradeCap removed");
+  assert.equal(protocol.MAX_PROTOCOL_TRADE_XMR, 10_000);
+
+  // 2) Bug #7: Unicode Chinese & Arabic custom rail names stay distinct and double CUSTOM: prefixes strip cleanly
+  assert.equal(protocol.normalizeCustomRailName("CUSTOM: CUSTOM: gold bar"), "GOLD BAR");
+  const kZh1 = receipt.canonicalRailMatchKey("中文支付一");
+  const kZh2 = receipt.canonicalRailMatchKey("中文支付二");
+  const kAr = receipt.canonicalRailMatchKey("الدفع السريع");
+  assert.ok(kZh1 && kZh2 && kAr, "non-Latin custom rail keys are non-empty");
+  assert.notEqual(kZh1, kZh2, "distinct Chinese custom rails produce distinct keys");
+  assert.notEqual(kZh1, kAr, "Chinese and Arabic custom rails produce distinct keys");
+  assert.equal(receipt.railsMatchForBucket("CUSTOM: 中文支付一", "中文支付一"), true);
+  assert.equal(receipt.railsMatchForBucket("CUSTOM: 中文支付一", "中文支付二"), false);
+
+  const makerSk = "41".repeat(32);
+  const makerPub = await pubOf(makerSk);
+  const mkUnicodeEv = (id, rail, ts) => transport.signNostrEvent({
+    skHex: makerSk,
+    signer,
+    event: {
+      ...transport.buildNip69OrderTemplate({
+        offerId: id,
+        side: "MAKER_SELLS_XMR",
+        currency: "CNY",
+        rails: [rail],
+        isCustomRail: true,
+        amountMin: 180.25,
+        amountMax: 950.75,
+        marginBps: 150,
+        depositBps: 1500,
+        arbiterPubHex: makerPub
+      }),
+      created_at: ts
+    }
+  });
+  const uEv1 = await mkUnicodeEv("ORD-CNY-U1", "中文支付一", 1_768_000_010);
+  const uEv2 = await mkUnicodeEv("ORD-CNY-U2", "中文支付二", 1_768_000_020);
+  const uEv3 = await mkUnicodeEv("ORD-CNY-U3", "الدفع السريع", 1_768_000_030);
+  const mergedUnicode = book.mergeOfferBook([uEv1, uEv2, uEv3], 50);
+  assert.equal(mergedUnicode.length, 3, "three offers with distinct Chinese/Arabic custom names remain three separate listings");
+
+  // 3) PR #34 requireResponse: relay returning unverifiable events (even with EOSE) rejects with NO_RELAY_RESPONSE instead of wiping cache
+  {
+    const origWs = globalThis.WebSocket;
+    globalThis.WebSocket = class {
+      constructor() { queueMicrotask(() => this.onopen()); }
+      send(raw) {
+        const [type, subId] = JSON.parse(raw);
+        if (type !== "REQ") return;
+        const badEv = { id: "cd".repeat(32), kind: book.KIND_P2P_ORDER, pubkey: "ef".repeat(32), sig: "00".repeat(64), tags: [] };
+        this.onmessage({ data: JSON.stringify(["EVENT", subId, badEv]) });
+        this.onmessage({ data: JSON.stringify(["EOSE", subId]) });
+      }
+      close() {}
+    };
+    try {
+      await assert.rejects(
+        () => book.fetchOffersOnceLowData({
+          relays: ["wss://bad-sig.relay.test"],
+          filter: {},
+          verifyEvent: async () => false,
+          requireResponse: true
+        }),
+        /NO_RELAY_RESPONSE/,
+        "zero verified survivors when raw events arrived must count as no valid response"
+      );
+    } finally {
+      globalThis.WebSocket = origWs;
+    }
+  }
+
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const html = fs.readFileSync(path.join(ROOT, "client/index.html"), "utf8");
+  assert.ok(html.includes('id="flt-side-hint"'), "order book carries viewer-perspective tab hint");
+  assert.ok(html.includes('id="mk-oracle-warn"'), "offer wizard carries sample-rate warning banner");
+  const part = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
+
+  // 4) Bugs #5 & #6: local signed-account persistence survives peerRepCache clear & older verified bucket prevents newer unsigned bucket from greying out >0.2 XMR offers
+  {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const oldVerified = await receipt.createPaymentBucket({
+      railId: "SEPA", currency: "EUR", holderName: "Jane Doe",
+      accountDetails: "DE89370400440532013000", acknowledgeNameMatchWarning: true,
+      saltHex: "31".repeat(16), nowSec: nowSec - 30 * 86400
+    });
+    const newerUnsigned = await receipt.createPaymentBucket({
+      railId: "SEPA", currency: "EUR", holderName: "Jane Doe",
+      accountDetails: "NL91ABNA0417164300", acknowledgeNameMatchWarning: true,
+      saltHex: "32".repeat(16), nowSec: nowSec - 3600
+    });
+    const store = new Map();
+    const myPub = "aa".repeat(32);
+    const peerRepCache = new Map();
+    const ctx56 = runInNewContext(
+      part("function signedAtForAccountHash(", "const isOnionHost =") +
+      part("function maxAgedBucketDaysForRails(", "function localizedMarginText(") +
+      "\n({ mergeLocalSignedAccounts, bucketTrustStatus, checkViewerEligibility })",
+      {
+        ...protocol, ...receipt,
+        nostrIdentityPubHex: myPub,
+        peerRepCache,
+        settledTradesCount: 25,
+        firstTradeSettledAt: nowSec - 60 * 86400,
+        lsGet: (k, d = null) => (store.has(k) ? store.get(k) : d),
+        lsSet: (k, v) => { store.set(k, String(v)); },
+        offerXmrBounds: (o) => ({ minXmr: o.minXmr, maxXmr: o.maxXmr, effRate: 250 }),
+        railsForCurrency: () => [],
+        currencyMetaFor: () => ({ decimals: 2 }),
+        loadPaymentBuckets: () => [newerUnsigned, oldVerified],
+        tr: (_, f) => f
+      }
+    );
+
+    // Persist verified sign-off from 10 days ago, then clear in-memory peerRepCache
+    ctx56.mergeLocalSignedAccounts(myPub, { [oldVerified.accountCommitmentHex]: nowSec - 10 * 86400 });
+    peerRepCache.clear();
+    const restoredTrust = ctx56.bucketTrustStatus(oldVerified, "SEPA", false, "BUYER", myPub);
+    assert.equal(restoredTrust.status, "VERIFIED", "persisted seller sign-off survives peerRepCache eviction/reload");
+
+    const peerPub = "bb".repeat(32);
+    peerRepCache.set(peerPub, { settledTrades: 30, firstSeenAt: nowSec - 90 * 86400, ageDays: 90 });
+    const elig = ctx56.checkViewerEligibility({
+      side: "MAKER_SELLS_XMR",
+      pubkey: peerPub,
+      currency: "EUR",
+      rails: ["SEPA"],
+      minXmr: 0.45,
+      maxXmr: 1.5,
+      minSettledTrades: 1,
+      minAccountAgeDays: 7
+    });
+    assert.equal(elig.eligible, true, `older verified bucket keeps 0.45 XMR offer eligible despite newer unsigned bucket (reasons: ${elig.reasons.join(",")})`);
+  }
+
+  // 5) Bug #8 & PR #34 oracle gate: editing 3 rails -> 2 rails -> 1 rail cancels removed slots, and offline oracle blocks publish
+  {
+    const walletA = await mkAddr("45", "46");
+    const fields = {};
+    const $ = (id) => fields[id] ??= {
+      value: "", checked: false, disabled: false, textContent: "",
+      selectedOptions: [{ textContent: "60 min" }],
+      querySelectorAll: () => [],
+      append(...xs) { this.rows = xs; },
+      classList: { add() {}, remove() {}, toggle() {} }
+    };
+    $("mk-currency").value = "EUR";
+    $("mk-min-xmr").value = "0.0823";
+    $("mk-max-xmr").value = "0.1845";
+    $("desk-deposit-bps").value = "2000";
+    $("chk-no-newbies").checked = true;
+    $("chk-hours-always").checked = true;
+    $("mk-lifespan").value = "604800";
+    $("mk-min-trades").value = "3";
+    $("mk-min-age").value = "7";
+    $("mk-wallet-addr").value = walletA;
+
+    let sampleMode = true;
+    let storedOffers = [];
+    const allRelayEvents = [];
+    let clock = 1_769_000_000;
+
+    const handlers = {};
+    const ctx8 = {
+      ...protocol, ...transport,
+      $,
+      handlers,
+      publishInFlight: false,
+      versionGateHalted: false,
+      versionGateAlert: "",
+      nostrIdentityPubHex: makerPub,
+      makerDeskMod: await import("../client/lib/maker_desk.mjs"),
+      makeDirection: "MAKER_SELLS_XMR",
+      makeMarginBps: 150,
+      editingOfferId: null,
+      draftOfferId: "ORD-EDIT-8",
+      settledTradesCount: 0,
+      firstTradeSettledAt: 0,
+      PINNED_ARBITER: { pubHex: "34".repeat(32) },
+      BLOCKED_DONATION_ADDRESS: MAINNET_RECIPIENT,
+      ceremonySigner: signer,
+      rememberWallet: () => {},
+      currencyMetaFor: () => ({ decimals: 2 }),
+      spotRateFor: () => 250,
+      usingSampleRateFor: () => sampleMode,
+      refreshOracle: async () => null,
+      localizedMarginText: () => "1.5% markup",
+      summaryRow: (k, v) => `${k}: ${v}`,
+      showMakeStep: () => {},
+      railsMatchForBucket: receipt.railsMatchForBucket,
+      formatRankCapText: (x) => `${x} XMR`,
+      formatFiat: (n, d) => Number(n).toFixed(d),
+      bdiNode: (s) => s,
+      loadMyPostedOffers: () => structuredClone(storedOffers),
+      saveMyPostedOffers: (l) => { storedOffers = structuredClone(l); },
+      publishNostrTemplates: async (tpls) => {
+        clock += 2;
+        for (const tpl of tpls) {
+          allRelayEvents.push(await transport.signNostrEvent({
+            skHex: makerSk,
+            signer,
+            event: { ...tpl, created_at: clock }
+          }));
+        }
+        return { events: tpls };
+      },
+      syncBackgroundWatcher: () => {},
+      renderMyOffersList: () => {},
+      refreshGlobalOrderBook: () => {},
+      showView: () => {},
+      tr: (_, f) => f,
+      crypto
+    };
+
+    runInNewContext(
+      part("function activeMakeCurrency(", "function syncMakeCurrencyRails(") +
+      part("function updateMakeFiatItalics(", '$("mk-min-xmr").oninput') +
+      part("function selectedMakeRails(", '$("btn-make-next-2").onclick') +
+      part('$("btn-make-next-4").onclick =', "// MY OFFERS & MY TRADES VIEWS")
+        .replace('$("btn-make-next-4").onclick =', "handlers.next4 =")
+        .replace('$("btn-make-next-5").onclick =', "handlers.next5 =")
+        .replace('$("btn-publish").onclick =', "handlers.publish ="),
+      ctx8
+    );
+
+    // Friendly Step 4 validation errors + strict fiat hint regex (rejects 1e9)
+    $("mk-min-xmr").value = "1e9";
+    let hintText = "";
+    fields["out-mk-fiat-italics"] = {
+      set textContent(v) { hintText = v; },
+      appendChild(v) { hintText = String(v); }
+    };
+    runInNewContext(
+      part("function activeMakeCurrency(", "function syncMakeCurrencyRails(") +
+      part("function updateMakeFiatItalics(", '$("mk-min-xmr").oninput') +
+      "\nupdateMakeFiatItalics()",
+      ctx8
+    );
+    assert.equal(hintText, "", "scientific notation 1e9 must not render a fiat hint line");
+    handlers.next4();
+    assert.equal(fields["make-win4-err"].textContent.includes("XMR_PRECISION_OR_FORMAT_INVALID"), false, "no raw precision token leaked");
+    $("mk-min-xmr").value = "10001";
+    handlers.next4();
+    assert.equal(fields["make-win4-err"].textContent.includes("XMR_AMOUNT_OUT_OF_RANGE"), false, "no raw range token leaked");
+
+    // Step 6 preview includes min trades and min account age rows
+    $("mk-min-xmr").value = "0.0823";
+    $("mk-rails-box").querySelectorAll = () => [{ value: "SEPA" }, { value: "Wise" }, { value: "Revolut" }];
+    await handlers.next5();
+    const previewJoined = (fields["mk-final-preview"].rows || []).join(" | ");
+    assert.match(previewJoined, /Minimum Counterparty Trades: 3\+/, "Step 6 preview renders min trades gate");
+    assert.match(previewJoined, /Minimum Payment Account Age: 7d\+/, "Step 6 preview renders min account age gate");
+
+    // Offline oracle blocks publishing while sampleMode === true
+    await handlers.publish();
+    assert.equal(storedOffers.length, 0, "offer must not publish while live price oracle is unavailable");
+    assert.match(fields["out-offer-status"].textContent, /live market rate/i);
+
+    // Live oracle online -> publish 3 rails -> edit to 2 rails -> edit to 1 rail
+    sampleMode = false;
+    await handlers.publish();
+    assert.equal(book.mergeOfferBook(allRelayEvents, 50).length, 3, "initial 3-rail offer lists 3 rail cards");
+
+    ctx8.editingOfferId = "ORD-EDIT-8";
+    ctx8.draftOfferId = "ORD-EDIT-8";
+    $("mk-rails-box").querySelectorAll = () => [{ value: "Wise" }, { value: "Revolut" }];
+    await handlers.publish();
+    const afterTwo = book.mergeOfferBook(allRelayEvents, 50);
+    assert.deepEqual(afterTwo.map((o) => o.rails[0]).sort(), ["Revolut", "Wise"], "removed SEPA rail canceled cleanly");
+
+    ctx8.editingOfferId = "ORD-EDIT-8";
+    ctx8.draftOfferId = "ORD-EDIT-8";
+    $("mk-rails-box").querySelectorAll = () => [{ value: "Wise" }];
+    await handlers.publish();
+    const afterOne = book.mergeOfferBook(allRelayEvents, 50);
+    assert.deepEqual(afterOne.map((o) => o.rails[0]), ["Wise"], "editing down to 1 rail cancels all old -Rn slots");
   }
 });
 

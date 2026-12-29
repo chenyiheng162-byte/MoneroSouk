@@ -9,6 +9,7 @@ import {
   computeCurrencyJitter,
   evaluateDelayedPrivacyNudges,
   normalizeCustomRailName,
+  friendlyXmrValidationError,
   formatMarginSentence,
   isWholeRoundFiatAmount,
   validateTradeXmrInput,
@@ -261,9 +262,50 @@ function offerXmrBounds(offer) {
 function signedAtForAccountHash(acctHash, pubHex = nostrIdentityPubHex) {
   const clean = String(acctHash || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(clean)) return null;
-  const rep = peerRepCache.get(String(pubHex || "").toLowerCase());
-  const ts = Number(rep?.signedAccounts?.[clean] || 0);
-  return ts > 0 ? ts : null;
+  const cleanPub = String(pubHex || "").toLowerCase();
+  const rep = peerRepCache.get(cleanPub);
+  const repTs = Number(rep?.signedAccounts?.[clean] || 0);
+  let localTs = 0;
+  if (cleanPub && nostrIdentityPubHex && cleanPub === String(nostrIdentityPubHex).toLowerCase()) {
+    const saved = loadLocalSignedAccounts(cleanPub);
+    localTs = Number(saved[clean] || 0);
+  }
+  if (repTs > 0 && localTs > 0) return Math.min(repTs, localTs);
+  return repTs > 0 ? repTs : (localTs > 0 ? localTs : null);
+}
+
+function loadLocalSignedAccounts(pubHex = nostrIdentityPubHex) {
+  if (typeof lsGet !== "function") return {};
+  const cleanPub = String(pubHex || "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanPub)) return {};
+  try {
+    const raw = lsGet(`xmr_signed_accts_v1:${cleanPub}`, "");
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function mergeLocalSignedAccounts(pubHex, incomingMap) {
+  if (typeof lsSet !== "function" || !incomingMap || typeof incomingMap !== "object") return;
+  const cleanPub = String(pubHex || "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanPub)) return;
+  const cur = { ...loadLocalSignedAccounts(cleanPub) };
+  let changed = false;
+  for (const [hash, tsRaw] of Object.entries(incomingMap)) {
+    const h = String(hash || "").toLowerCase();
+    const ts = Number(tsRaw || 0);
+    if (!/^[0-9a-f]{64}$/.test(h) || !(ts > 0)) continue;
+    const prev = Number(cur[h] || 0);
+    if (!(prev > 0) || ts < prev) {
+      cur[h] = ts;
+      changed = true;
+    }
+  }
+  if (changed) {
+    lsSet(`xmr_signed_accts_v1:${cleanPub}`, JSON.stringify(cur));
+  }
 }
 
 function bucketAccountHash(b) {
@@ -876,6 +918,12 @@ function spotRateFor(code) {
   if (live && live.rate > 0) return live.rate;
   return Number(meta.sampleRate || 250);
 }
+function usingSampleRateFor(code) {
+  const meta = currencyMetaFor(code);
+  if (meta.custom) return false;
+  const live = rateForCurrency(priceOracle, code);
+  return !(live && live.rate > 0);
+}
 function formatFiat(val, decimals = 2) {
   const n = Number(val);
   if (!Number.isFinite(n)) return "--";
@@ -1175,8 +1223,15 @@ async function refreshGlobalOrderBook() {
   }
 }
 
+let pendingRepExtraPubkeys = null;
 async function refreshPeerReputations(extraPubkeys = []) {
-  if (repRefreshInFlight) return;
+  if (repRefreshInFlight) {
+    if (!pendingRepExtraPubkeys) pendingRepExtraPubkeys = new Set();
+    for (const p of extraPubkeys || []) {
+      if (p && /^[0-9a-f]{64}$/i.test(String(p))) pendingRepExtraPubkeys.add(String(p).toLowerCase());
+    }
+    return;
+  }
   const relays = relayList();
   const lookupNodes = parseNodeList($("adv-node-a")?.value || "");
   const targets = new Set();
@@ -1224,6 +1279,7 @@ async function refreshPeerReputations(extraPubkeys = []) {
     if (nostrIdentityPubHex) {
       const myRep = peerRepCache.get(nostrIdentityPubHex.toLowerCase());
       if (myRep) {
+        mergeLocalSignedAccounts(nostrIdentityPubHex, myRep.signedAccounts);
         if (myRep.settledTrades > settledTradesCount) {
           settledTradesCount = myRep.settledTrades;
           lsSet("xmr_settled_count", String(settledTradesCount));
@@ -1235,6 +1291,7 @@ async function refreshPeerReputations(extraPubkeys = []) {
       }
     }
     if (!$("view-see-offers")?.classList.contains("hidden")) renderOfferBook();
+    if (!$("view-gear")?.classList.contains("hidden")) renderPaymentBucketsUI();
     if (!$("view-profile")?.classList.contains("hidden")) renderMyProfileContents();
     if (!$("view-peer-profile")?.classList.contains("hidden") && activePeerModalPubHex) {
       renderPeerProfileContents(activePeerModalPubHex);
@@ -1242,6 +1299,11 @@ async function refreshPeerReputations(extraPubkeys = []) {
   } catch (_) {
   } finally {
     repRefreshInFlight = false;
+    if (pendingRepExtraPubkeys && pendingRepExtraPubkeys.size) {
+      const queued = [...pendingRepExtraPubkeys];
+      pendingRepExtraPubkeys = null;
+      await refreshPeerReputations(queued);
+    }
   }
 }
 
@@ -1379,7 +1441,14 @@ function startTakeWizard(offer) {
   pendingTakeDraft = null;
   selectedOffer = offer;
   const rails = offer.rails && offer.rails.length ? offer.rails : [offer.rail];
-  takeChosenRail = rails[0] || "";
+  const role = offer.side === "MAKER_SELLS_XMR" ? "BUYER" : "SELLER";
+  takeChosenRail = [...rails].sort((a, b) => {
+    const ba = bestBucketForOffer(offer.currency, a, Boolean(offer.isCustomRail), role);
+    const bb = bestBucketForOffer(offer.currency, b, Boolean(offer.isCustomRail), role);
+    const ra = ba ? bucketTrustRank(ba, a, Boolean(offer.isCustomRail), role) : 3;
+    const rb = bb ? bucketTrustRank(bb, b, Boolean(offer.isCustomRail), role) : 3;
+    return ra - rb;
+  })[0] || rails[0] || "";
 
   const box = $("take-rails-choices");
   box.textContent = "";
@@ -1408,7 +1477,8 @@ function startTakeWizard(offer) {
   syncTakeBucketDropdown();
 
   const { effRate } = offerXmrBounds(offer);
-  const tp = twoPartyLimitForOffer(offer, 0.001);
+  const initBkt = loadPaymentBuckets().find((b) => b.id === $("sel-take-bucket")?.value) || null;
+  const tp = twoPartyLimitForOffer(offer, 0.001, { buyerBucket: initBkt, railName: takeChosenRail });
   $("inp-take-xmr").max = String(tp.maxAllowedXmr);
   const maxFiatAllowed = tp.maxAllowedXmr * effRate;
   const rawDefaultFiat = offer.amountMin ? Number(offer.amountMin) + 0.37 : Math.min(65.37, maxFiatAllowed * 0.9);
@@ -1612,7 +1682,7 @@ $("btn-take-next-2").onclick = () => {
     }
     showTakeStep(3);
   } catch (e) {
-    err.textContent = e.message;
+    err.textContent = friendlyXmrValidationError(e.message, MAX_PROTOCOL_TRADE_XMR);
     err.classList.remove("hidden");
   }
 };
@@ -1949,6 +2019,9 @@ function syncNominalFromPct() {
   const cur = activeMakeCurrency();
   const meta = currencyMetaFor(cur);
   const spot = spotRateFor(cur);
+  const isSample = usingSampleRateFor(cur);
+  $("mk-oracle-warn")?.classList.toggle("hidden", !isSample);
+  $("make-win3-err")?.classList.add("hidden");
   const nom = spot * (1 + makeMarginBps / 10000);
   $("lbl-mk-nominal").textContent = `${tr("make_nominal_lbl", "Price per 1 XMR")} (${cur})`;
   $("mk-nominal-price").value = nom.toFixed(meta.decimals);
@@ -2003,13 +2076,17 @@ function updateMakeFiatItalics() {
   const meta = currencyMetaFor(cur);
   const spot = spotRateFor(cur);
   const eff = spot * (1 + makeMarginBps / 10000);
-  const minX = Number($("mk-min-xmr").value || 0);
-  const maxX = Number($("mk-max-xmr").value || 0);
+  const rawMin = String($("mk-min-xmr")?.value ?? "").trim();
+  const rawMax = String($("mk-max-xmr")?.value ?? "").trim();
+  const validFmt = (s) => /^\d+(?:\.\d{1,8})?$/.test(s);
+  const minX = validFmt(rawMin) ? Number(rawMin) : 0;
+  const maxX = validFmt(rawMax) ? Number(rawMax) : 0;
   const el = $("out-mk-fiat-italics");
   if (!el) return;
   el.textContent = "";
-  if (minX > 0 && maxX >= minX && eff > 0) {
-    el.appendChild(bdiNode(`~ ${formatFiat(minX * eff, meta.decimals)} - ${formatFiat(maxX * eff, meta.decimals)} ${cur}`));
+  if (minX > 0 && maxX >= minX && maxX <= MAX_PROTOCOL_TRADE_XMR && eff > 0) {
+    const sampleTag = typeof usingSampleRateFor === "function" && usingSampleRateFor(cur) ? " (sample rate)" : "";
+    el.appendChild(bdiNode(`~ ${formatFiat(minX * eff, meta.decimals)} - ${formatFiat(maxX * eff, meta.decimals)} ${cur}${sampleTag}`));
   }
 }
 $("mk-min-xmr").oninput = updateMakeFiatItalics;
@@ -2061,7 +2138,24 @@ $("btn-make-next-2").onclick = () => {
   }
 };
 
-$("btn-make-next-3").onclick = () => showMakeStep(4);
+$("btn-make-next-3").onclick = async () => {
+  const err = $("make-win3-err");
+  err?.classList.add("hidden");
+  const cur = activeMakeCurrency();
+  if (usingSampleRateFor(cur)) {
+    await refreshOracle();
+    syncNominalFromPct();
+    updateMakeFiatItalics();
+  }
+  if (usingSampleRateFor(cur)) {
+    if (err) {
+      err.textContent = `Live market rate unavailable for ${cur}. Reconnect or wait a moment before setting an offer price.`;
+      err.classList.remove("hidden");
+    }
+    return;
+  }
+  showMakeStep(4);
+};
 
 $("btn-make-next-4").onclick = () => {
   const err = $("make-win4-err");
@@ -2079,9 +2173,8 @@ $("btn-make-next-4").onclick = () => {
     }
     showMakeStep(5);
   } catch (e) {
-    err.textContent = e.message === "WHOLE_FIAT_AMOUNT_BAD_FOR_PRIVACY"
-      ? "Avoid XMR amounts that equal whole round fiat numbers (bad for privacy). Adjust the last decimal slightly."
-      : e.message;
+    const rankCap = rankForTrader({ completedTrades: settledTradesCount, firstTradeSettledAtUnix: firstTradeSettledAt }).maxXmr;
+    err.textContent = friendlyXmrValidationError(e.message, rankCap);
     err.classList.remove("hidden");
   }
 };
@@ -2114,6 +2207,8 @@ $("btn-make-next-5").onclick = async () => {
       summaryRow(tr("make_nominal_lbl", "Price per 1 XMR"), `${formatFiat(eff, meta.decimals)} ${cur} (${localizedMarginText(makeMarginBps)})`),
       summaryRow("XMR Range", `${minX} - ${maxX} XMR`),
       summaryRow(tr("lbl_sec_deposit", "Security Deposit"), `${Math.round(Number($("desk-deposit-bps").value) / 100)}%`),
+      summaryRow(tr("make_min_trades_lbl", "Minimum Counterparty Trades"), Number($("mk-min-trades")?.value || 0) > 0 ? `${Number($("mk-min-trades").value)}+` : "0"),
+      summaryRow(tr("make_min_age_lbl", "Minimum Payment Account Age"), Number($("mk-min-age")?.value || 0) > 0 ? `${Number($("mk-min-age").value)}d+` : "0d"),
       summaryRow(tr("make_hours_lbl", "Operating Hours"), hours)
     );
     $("out-offer-status").textContent = "";
@@ -2136,6 +2231,12 @@ $("btn-publish").onclick = async () => {
     const sideSnap = makeDirection;
     const marginBpsSnap = makeMarginBps;
     const cur = activeMakeCurrency();
+    if (typeof usingSampleRateFor === "function" && usingSampleRateFor(cur)) {
+      if (typeof refreshOracle === "function") await refreshOracle();
+      if (usingSampleRateFor(cur)) {
+        throw new Error(`Live market rate unavailable for ${cur}. Reconnect before publishing so your offer is not mispriced.`);
+      }
+    }
     const meta = currencyMetaFor(cur);
     const eff = spotRateFor(cur) * (1 + marginBpsSnap / 10000);
     const minXmr = Number($("mk-min-xmr").value);
@@ -2202,8 +2303,33 @@ $("btn-publish").onclick = async () => {
       offerLifespanSec: lifespan
     });
 
+    const previousOffer = loadMyPostedOffers().find((o) => o.id === offerId) || null;
     const batch = desk.buildOrderTemplates({ arbiterPubHex: PINNED_ARBITER.pubHex, splitByRail: true });
-    await publishNostrTemplates(batch.templates);
+    const newSlotIds = new Set(rails.length > 1 ? rails.map((_, i) => `${offerId}-R${i + 1}`) : [offerId]);
+    let cancelTemplates = [];
+    if (previousOffer && Array.isArray(previousOffer.rails) && previousOffer.rails.length) {
+      const prevRails = previousOffer.rails;
+      const prevSlots = prevRails.length > 1
+        ? prevRails.map((r, i) => ({ slotId: `${offerId}-R${i + 1}`, rail: r }))
+        : prevRails.map((r) => ({ slotId: offerId, rail: r }));
+      cancelTemplates = prevSlots
+        .filter((s) => !newSlotIds.has(s.slotId))
+        .map((s) => buildNip69OrderTemplate({
+          offerId: s.slotId,
+          offerGroupId: previousOffer.offerGroupId || offerGroupId,
+          side: previousOffer.side || sideSnap,
+          currency: previousOffer.currency || cur,
+          rails: [s.rail],
+          isCustomRail: Boolean(previousOffer.isCustomRail),
+          amountMin: previousOffer.amountMin,
+          amountMax: previousOffer.amountMax,
+          marginBps: previousOffer.marginBps,
+          depositBps: previousOffer.depositBps,
+          arbiterPubHex: PINNED_ARBITER.pubHex,
+          status: "canceled"
+        }));
+    }
+    await publishNostrTemplates([...batch.templates, ...cancelTemplates]);
 
     const list = loadMyPostedOffers().filter((o) => o.id !== offerId);
     list.unshift({
@@ -3077,6 +3203,7 @@ async function executeEscrowSettlement(mode = null) {
         });
         saveLocalTradeHistory(hist);
       }
+      void refreshPeerReputations([nostrIdentityPubHex, activeTrade.counterpartyPubHex].filter(Boolean));
     }
     await journal.saveCheckpoint(activeTrade.tradeId, "CLOSED", activeTrade);
     renderRoom(activeTrade);

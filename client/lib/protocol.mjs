@@ -6,8 +6,6 @@ export const PROTOCOL_FEE_BPS_NUM = 100;
 export const STAGENET_FEE_ADDRESS = "54SYHiF6rYd6ZxrxBFzobgXRVWeMvwCXvdPREvGNb6X5N5LrYdBM2mSJhzPo9SR2VzXPJPRv1wBsu8AbZFAfc8wQNqC78Et";
 export const MAINNET_FEE_ADDRESS = "85EV6M5kTmkBpaSctZuGVcZ429VcJvgvAYsMaVchp4PLZTSxPF8VXir1QjcuwPWp8Y74vVtQH9h4bLQUWef2dQJsCXxLM4f";
 export const PROTOCOL_FEE_ADDRESS = MAINNET_FEE_ADDRESS;
-export const MAX_BETA_TRADE_XMR = 1;
-export const MAX_BETA_TRADE_PICONERO = BigInt(MAX_BETA_TRADE_XMR) * PICONERO;
 export const MAX_PROTOCOL_TRADE_XMR = 10_000;
 export const MAX_PROTOCOL_TRADE_PICONERO = BigInt(MAX_PROTOCOL_TRADE_XMR) * PICONERO;
 export const ROMAN_SUBLEVELS = Object.freeze(["", "I", "II", "III", "IV", "V"]);
@@ -253,13 +251,6 @@ export function isMainnetAddress(address) {
 }
 export function assertMainnetAddress(address) {
   if (!isMainnetAddress(address)) throw new Error("BAD_MAINNET_ADDRESS");
-  return true;
-}
-export function enforceBetaTradeCap({ principalPiconero, maxXmr = MAX_BETA_TRADE_XMR } = {}) {
-  const P = BigInt(principalPiconero);
-  if (P > BigInt(maxXmr) * PICONERO) {
-    throw new Error(`BETA_TRADE_CAP_EXCEEDED: max ${maxXmr} XMR per trade.`);
-  }
   return true;
 }
 export function fmtXmr12(piconero) {
@@ -839,6 +830,7 @@ export const ALLOWED_TAKER_COMMIT_WINDOWS_MIN = Object.freeze([30, 60, 240, 720,
 export function normalizeCustomRailName(rawName) {
   const cleaned = String(rawName || "")
     .replace(/[\u0000-\u001f<>]/g, " ")
+    .replace(/^(?:(?:CUSTOM|OTHER)\s*:\s*)+/i, "")
     .toUpperCase()
     .replace(/\s+/g, " ")
     .trim();
@@ -846,6 +838,20 @@ export function normalizeCustomRailName(rawName) {
     throw new Error("CUSTOM_RAIL_NAME_INVALID");
   }
   return cleaned;
+}
+
+export function friendlyXmrValidationError(codeOrMsg, maxXmr = MAX_PROTOCOL_TRADE_XMR) {
+  const m = String(codeOrMsg || "");
+  if (m === "XMR_PRECISION_OR_FORMAT_INVALID") {
+    return "Enter a plain decimal Monero amount with up to 8 decimal places (for example, 0.125).";
+  }
+  if (m === "XMR_AMOUNT_OUT_OF_RANGE") {
+    return `Enter a Monero amount above 0 and up to ${maxXmr} XMR.`;
+  }
+  if (m === "WHOLE_FIAT_AMOUNT_BAD_FOR_PRIVACY") {
+    return "Avoid XMR amounts that equal whole round fiat numbers (bad for privacy). Adjust the last decimal slightly.";
+  }
+  return m;
 }
 
 export function formatMarginSentence(marginBps, templates = {}) {
@@ -904,11 +910,11 @@ export function evaluateBisqTradeLimit({
 }) {
   const xmr = Number(amountXmr);
   const usdRate = Number(xmrUsdRate);
-  if (!(xmr > 0) || xmr > MAX_BETA_TRADE_XMR) {
-    return { allowed: false, reason: "EXCEEDS_BETA_1_XMR_CAP", maxAllowedXmr: MAX_BETA_TRADE_XMR };
+  if (!(xmr > 0) || xmr > MAX_PROTOCOL_TRADE_XMR) {
+    return { allowed: false, reason: "EXCEEDS_BETA_1_XMR_CAP", maxAllowedXmr: MAX_PROTOCOL_TRADE_XMR };
   }
   const firstCapXmr = usdRate > 0
-    ? Math.min(MAX_BETA_TRADE_XMR, Number((BISQ_FIRST_TRADE_MAX_USD / usdRate).toFixed(6)))
+    ? Math.min(MAX_PROTOCOL_TRADE_XMR, Number((BISQ_FIRST_TRADE_MAX_USD / usdRate).toFixed(6)))
     : 0.3;
   if (Number(settledTradesCount) === 0) {
     if (xmr > firstCapXmr + 1e-9) {
@@ -935,7 +941,7 @@ export function evaluateBisqTradeLimit({
     }
     return { allowed: true, tier: "AGING_7D", maxAllowedXmr: firstCapXmr, remainingWaitSec: remainingSec };
   }
-  return { allowed: true, tier: "FULL_BETA_1_XMR", maxAllowedXmr: MAX_BETA_TRADE_XMR };
+  return { allowed: true, tier: "FULL_BETA_1_XMR", maxAllowedXmr: MAX_PROTOCOL_TRADE_XMR };
 }
 
 export const EXACT_DIRECT_ANON_RAILS = Object.freeze(new Set([

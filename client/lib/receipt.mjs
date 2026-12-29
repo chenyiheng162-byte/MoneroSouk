@@ -139,9 +139,9 @@ const RAIL_ALIAS_MAP = Object.freeze({
 });
 
 export function canonicalRailMatchKey(railIdOrName) {
-  let s = String(railIdOrName || "").trim().toUpperCase();
+  let s = String(railIdOrName || "").normalize("NFKC").trim().toUpperCase();
   if (!s) return "";
-  s = s.replace(/^(?:CUSTOM|OTHER)\s*:\s*/i, "").replace(/[^A-Z0-9]+/g, " ").trim();
+  s = s.replace(/^(?:(?:CUSTOM|OTHER)\s*:\s*)+/i, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   return RAIL_ALIAS_MAP[s] || s;
 }
 
@@ -214,7 +214,7 @@ export async function createPaymentBucket({
   const bucketId = String(id || `bkt-${rail.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${nowSec}`);
   let accountCommitmentHex = null;
   if (commitment) {
-    const detNorm = details.toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim().slice(0, 160);
+    const detNorm = details.toUpperCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().slice(0, 160);
     accountCommitmentHex = bytesToHex(
       await sha256(utf8Bytes(`MONEROSOUK_PAY_ACCT_V1|${commitment.saltHex}|${canonicalRailMatchKey(rail)}|${cleanHolder}|${detNorm}`))
     );
