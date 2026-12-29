@@ -77,7 +77,7 @@ Download `monerosouk-v0.3.0-beta.4-<platform>`, `SHA256SUMS-RELEASE.txt`, and `S
     gpg --verify SHA256SUMS-RELEASE.txt.asc SHA256SUMS-RELEASE.txt
     sha256sum -c --ignore-missing SHA256SUMS-RELEASE.txt
 
-Confirm `Good signature` from fingerprint `4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC` before running `monerosouk --tor 127.0.0.1:9050 tui`. For Android packages, import `packaging/obtainium.json` into Obtainium, or check `zapstore.yaml` and F-Droid (`packaging/fdroid/com.monerosouk.app.yml`).
+Confirm `Good signature` from fingerprint `4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC` before running `monerosouk --tor 127.0.0.1:9050 tui`. For Android packages, import `packaging/obtainium.json` into Obtainium or install via Zapstore (`zapstore.yaml`).
 
 ## 5. Verify signed Git release tags (from source)
 

@@ -3447,7 +3447,7 @@ test("44: beta.6 Chunk 5B native Rust monerosouk CLI interoperates live over Nos
   }
 });
 
-test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtainium, F-Droid, Zapstore, systemd) & v0.2.0-beta.6 verification docs", async () => {
+test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtainium, Zapstore, systemd) & v0.2.0-beta.6 verification docs", async () => {
   const os = await import("node:os");
   const { packageRelease, RELEASE_VERSION, SIGNING_FINGERPRINT } = await import("../scripts/package_release.mjs");
   assert.equal(RELEASE_VERSION, "0.3.0-beta.4");
@@ -3461,9 +3461,7 @@ test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtai
   assert.equal(obt.id, "com.monerosouk.app");
   assert.equal(obt.url, "https://github.com/expatri0tic/MoneroSouk");
 
-  const fdroid = fs.readFileSync(path.join(ROOT, "packaging/fdroid/com.monerosouk.app.yml"), "utf8");
-  assert.ok(fdroid.includes("License: MIT"));
-  assert.ok(fdroid.includes("Repo: https://github.com/expatri0tic/MoneroSouk.git"));
+  assert.deepEqual(fs.readdirSync(path.join(ROOT, "packaging")), ["obtainium.json"]);
 
   const gha = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
   assert.ok(gha.includes("monerosouk-linux-x86_64"));
@@ -3641,12 +3639,12 @@ test("46: beta.7 Audit Round-2 closes (#1 CRIT arbiter swap/self-deal, #3 kind-3
   assert.equal(nip46.remotePubkey, null, "secretless connect frame must not hijack NIP-46 pairing");
 });
 
-test("47: beta.7 Android APK Gradle project, Fastlane metadata, Zapstore v2 & F-Droid source-build recipe", () => {
+test("47: beta.7 Android APK Gradle project, Fastlane metadata, Obtainium & Zapstore v2", () => {
   const gradle = fs.readFileSync(path.join(ROOT, "android/app/build.gradle"), "utf8");
   assert.ok(gradle.includes('applicationId "com.monerosouk.app"'));
   assert.ok(gradle.includes('versionCode 30004'));
   assert.ok(gradle.includes('versionName "0.3.0-beta.4"'));
-  assert.ok(gradle.includes("includeInApk = false"), "F-Droid dependency metadata block stripped");
+  assert.ok(gradle.includes("includeInApk = false"), "reproducible APK dependency metadata block stripped");
   assert.equal(gradle.includes("play-services"), false, "zero Google Play Services");
   assert.equal(gradle.includes("firebase"), false, "zero Firebase trackers");
 
@@ -3673,10 +3671,12 @@ test("47: beta.7 Android APK Gradle project, Fastlane metadata, Zapstore v2 & F-
   assert.equal(zap.includes("\nversion:"), false, "zsp v2 rejects legacy version key");
   assert.equal(zap.includes("\nartifacts:"), false, "zsp v2 rejects legacy artifacts key");
 
-  const fdroid = fs.readFileSync(path.join(ROOT, "packaging/fdroid/com.monerosouk.app.yml"), "utf8");
-  assert.ok(fdroid.includes("versionCode: 30004"));
-  assert.ok(fdroid.includes("wasm32-unknown-unknown"), "F-Droid recipe rebuilds WASM from source");
-  assert.equal(fdroid.includes("sh.rustup.rs"), false, "F-Droid recipe uses apt rustup, not curl|sh");
+  assert.ok(mainJava.includes("ServiceWorkerController"), "APK intercepts SW requests via assetLoader");
+  assert.ok(mainJava.includes("onRenderProcessGone"), "WebView renderer crash recovery");
+  assert.ok(mainJava.includes("Api30Impl") && mainJava.includes("Api33Impl"), "API 30/33 class-verification isolation");
+  assert.ok(mainJava.includes("proxyOverrideApplied"), "cold start skips ProxyController when no proxy is saved");
+  const appJs = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  assert.ok(appJs.includes('location.hostname === "appassets.androidplatform.net"') && appJs.includes("r.unregister()"), "APK skips/unregisters SW");
   assert.equal(gradle.includes("appcompat"), false, "AppCompat bloat removed");
   assert.equal(gradle.includes("kotlin-bom"), false, "Kotlin BOM bloat removed");
   assert.equal(manifest.includes("ACCESS_NETWORK_STATE"), false, "INTERNET is sole permission");

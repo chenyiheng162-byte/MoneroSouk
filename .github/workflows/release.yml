@@ -80,7 +80,7 @@ jobs:
               }
           }
           EOF
-      - name: Build unsigned release APK (F-Droid clean, zero Play Services)
+      - name: Build unsigned release APK (reproducible, zero Play Services)
         run: |
           gradle -p android assembleRelease --no-daemon
           ZIPALIGN=$(ls -1 "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n 1)

@@ -84,7 +84,11 @@ function swTradeBusy() {
   return Boolean(activeTrade && activeTrade._dkgRunning) || (pendingWorker && pendingWorker.size > 0);
 }
 try {
-  if ("serviceWorker" in navigator) {
+  if ("serviceWorker" in navigator && location.hostname === "appassets.androidplatform.net") {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      for (const r of regs) r.unregister().catch(() => {});
+    }).catch(() => {});
+  } else if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (swReloading) return;
       if (swTradeBusy()) { swUpdateReady = true; return; }

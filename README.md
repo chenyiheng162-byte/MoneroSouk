@@ -22,7 +22,7 @@ The **Web App** (`/app/`) runs directly in any modern phone or desktop browser i
 
 The **Tor Onion Mirror and `/plain/` Portal** serve both the graphical app and a zero-JavaScript terminal order directory at `http://kkfytyloksrf77iewwwyiwhcnbybvo5uezu5r3wdxtxk5wnnd2cpofad.onion/plain/`. Every offer rendered on `/plain/` is BIP-340 signature-verified before static HTML generation so Tor Browser Safest users can inspect live markets and copy native CLI commands with zero scripts or cookies.
 
-The **Android APK** (`com.monerosouk.app`) packages the offline WebAssembly client with zero Google Play Services, zero analytics trackers, adaptive monochrome launcher icons, and native Orbot or InviZible Tor SOCKS5 proxy support. Signed `arm64-v8a` builds ship via GitHub Releases, Obtainium (`packaging/obtainium.json`), Zapstore (`zapstore.yaml`), and a reproducible F-Droid source-build recipe (`packaging/fdroid/com.monerosouk.app.yml`).
+The **Android APK** (`com.monerosouk.app`) packages the offline WebAssembly client with zero Google Play Services, zero analytics trackers, adaptive monochrome launcher icons, and native Orbot or InviZible Tor SOCKS5 proxy support. Signed `arm64-v8a` builds ship via GitHub Releases, Obtainium (`packaging/obtainium.json`), and Zapstore (`zapstore.yaml`).
 
 The **Native Rust Terminal Client** (`monerosouk` in `rust-cli/`) is a standalone Linux binary embedding the exact same threshold signer used in WASM. It supports Tor SOCKS5 remote DNS routing (`--tor 127.0.0.1:9050`), a guided one-prompt-at-a-time `wizard`, direct `take` and `post` commands, `0600` local payment-account aging (`pay-account`), and a built-in manual (`monerosouk man`). See [`docs/CLI.md`](docs/CLI.md) for the full terminal guide.
 

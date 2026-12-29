@@ -151,11 +151,11 @@ public class TradeGuardService extends Service {
             } else {
                 startForeground(NOTIF_ID_GUARD, guardNotif);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             stopSelf();
             return START_NOT_STICKY;
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     @Override

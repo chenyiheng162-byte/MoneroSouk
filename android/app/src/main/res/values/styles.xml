@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.MoneroSouk" parent="android:Theme.DeviceDefault.NoActionBar">
-        <item name="android:statusBarColor">#0D1117</item>
-        <item name="android:navigationBarColor">#0D1117</item>
-        <item name="android:windowBackground">#0D1117</item>
+        <item name="android:statusBarColor">@color/msouk_bg</item>
+        <item name="android:navigationBarColor">@color/msouk_bg</item>
+        <item name="android:windowBackground">@color/msouk_bg</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>
