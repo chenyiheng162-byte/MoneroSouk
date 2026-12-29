@@ -119,6 +119,7 @@
           <div id="take-bucket-wrap" class="fld hidden">
             <span data-i18n="shelf_payments">Payment Methods and Wallets</span>
             <select id="sel-take-bucket"></select>
+            <small id="take-multi-cur-note" class="sub hidden"></small>
             <button id="btn-take-add-bucket" class="btn-ghost small" type="button" data-i18n="pm_add_title">Add Payment Account</button>
           </div>
           <p id="take-win1-err" class="err-text hidden"></p>
@@ -255,6 +256,7 @@
           </div>
 
           <p id="make-win2-err" class="err-text hidden"></p>
+          <div id="mk-dup-switch" class="actions hidden"></div>
           <button id="btn-make-next-2" class="btn-primary" type="button" data-i18n="next_btn">Continue</button>
         </div>
 
@@ -671,8 +673,12 @@
               </label>
               <label id="wrap-pm-custom-rail" class="fld hidden">
                 <span>Custom Payment Method Name</span>
-                <input id="pm-custom-rail" type="text" dir="ltr" maxlength="40" placeholder="PAYPAL, PAYPAY, GOLD" spellcheck="false" />
+                <input id="pm-custom-rail" type="text" dir="ltr" maxlength="40" placeholder="VENMO, LOCAL BANK, GOLD" spellcheck="false" />
               </label>
+              <div id="wrap-pm-multi-cur" class="fld hidden">
+                <span>Currencies held in this multi-currency account</span>
+                <div id="pm-multi-cur-box" class="rail-grid"></div>
+              </div>
               <label id="wrap-pm-holder" class="fld">
                 <span data-i18n="pm_holder_lbl">Account Holder (First Name + Last Initial or Full Name)</span>
                 <input id="inp-bank-holder" type="text" maxlength="120" placeholder="e.g. Samuel W or Samuel Wilson" spellcheck="false" />
@@ -692,6 +698,7 @@
               </div>
               <button id="btn-save-pm" class="btn-primary small" type="button" data-i18n="pm_save_btn">Save Payment Account</button>
               <small id="out-pm-status" class="sub"></small>
+              <div id="pm-dup-switch" class="actions hidden"></div>
             </div>
 
             <div class="subcard">

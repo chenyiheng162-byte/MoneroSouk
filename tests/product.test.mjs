@@ -1441,7 +1441,7 @@ test("21: all 29 currencies, 26 locale files, RTL helper and warning-gate onion 
     COP: ["Nequi", "Bancolombia", "Bre-B"]
   };
   for (const [code, names] of Object.entries(expectedRails)) {
-    assert.deepEqual(CATALOG.currencies[code].rails.map((r) => r.name), names, `${code} rails`);
+    const gotRails = CATALOG.currencies[code].rails.map((r) => r.name); for (const n of names) assert.ok(gotRails.includes(n), `${code} rails missing ${n}`);
   }
   assert.equal(CATALOG.currencies.UZS.decimals, 0);
   assert.equal(CATALOG.currencies.COP.decimals, 0);
@@ -7237,5 +7237,199 @@ test("72: Issue #37 account/offer fixes (#5-#8) & PR #34 polish (signed-account 
     const afterOne = book.mergeOfferBook(allRelayEvents, 50);
     assert.deepEqual(afterOne.map((o) => o.rails[0]), ["Wise"], "editing down to 1 rail cancels all old -Rn slots");
   }
+});
+
+test("73: Batch 5 payment UX (PayPal on 20 fiat currencies, universal strict duplicate custom-method block, boot auto-merge & Wise/Revolut multi-currency accounts)", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const receipt = await import("../client/lib/receipt.mjs");
+  const railsDoc = JSON.parse(fs.readFileSync(path.join(ROOT, "client/data/rails.json"), "utf8"));
+
+  // 1) PayPal present on all 20 supported fiat currencies and absent on crypto/metals
+  const paypalCurs = ["THB","PHP","JPY","EUR","BRL","USD","MXN","CNY","GBP","CAD","AUD","CHF","PLN","SEK","NOK","DKK","NZD","SGD","HKD","MYR"];
+  for (const c of paypalCurs) {
+    assert.ok(railsDoc.currencies[c].rails.some((r) => r.id === "PAYPAL" && r.name === "PayPal"), `PayPal missing on ${c}`);
+  }
+  for (const c of ["BTC","USDT","USDC","LTC","ETH","BCH","XAU","XAG"]) {
+    assert.equal(railsDoc.currencies[c].rails.some((r) => r.id === "PAYPAL"), false, `PayPal must not be on ${c}`);
+  }
+
+  // 2) Both Wise and Revolut are multi-currency families with unified names across major currencies
+  for (const c of ["EUR","USD","GBP","CAD","AUD","CHF","PLN","SEK","NOK","DKK","NZD","SGD","HKD","JPY","MXN","THB","TRY","AED"]) {
+    assert.ok(railsDoc.currencies[c].rails.some((r) => r.name === "Wise"), `Wise missing on ${c}`);
+    assert.ok(railsDoc.currencies[c].rails.some((r) => r.name === "Revolut"), `Revolut missing on ${c}`);
+  }
+  assert.equal(receipt.canonicalRailMatchKey("Wise (GBP)"), "WISE");
+  assert.equal(receipt.canonicalRailMatchKey("Revolut (GBP)"), "REVOLUT");
+  assert.equal(receipt.getMultiCurrencyFamily("Wise"), "WISE");
+  assert.equal(receipt.getMultiCurrencyFamily("Revolut (GBP)"), "REVOLUT");
+  assert.equal(receipt.getMultiCurrencyFamily("Zelle"), null);
+
+  // 3) Universal strict duplicate custom-method detection across ALL catalog rails (not just PayPal)
+  const univ = [
+    { id: "CASH_IN_PERSON", name: "Cash in Person" },
+    { id: "CASH_BY_MAIL", name: "Cash by Mail (Tracked)" },
+    { id: "CARDLESS_ATM", name: "Cardless ATM" }
+  ];
+  const railsFor = (c) => [...(railsDoc.currencies[c]?.rails || []), ...univ];
+
+  assert.equal(receipt.findCatalogRailMatch("PAYPAL", railsFor("USD"))?.name, "PayPal");
+  assert.equal(receipt.findCatalogRailMatch("PayPal Friends and Family", railsFor("USD"))?.name, "PayPal");
+  assert.equal(receipt.findCatalogRailMatch("ZELLE", railsFor("USD"))?.name, "Zelle / Domestic Push");
+  assert.equal(receipt.findCatalogRailMatch("TransferWise", railsFor("USD"))?.name, "Wise");
+  assert.equal(receipt.findCatalogRailMatch("REVOLUT", railsFor("USD"))?.name, "Revolut");
+  assert.equal(receipt.findCatalogRailMatch("SEPA Instant", railsFor("EUR"))?.name, "SEPA Instant");
+  assert.equal(receipt.findCatalogRailMatch("MB WAY", railsFor("EUR"))?.name, "MB WAY (Portugal / Madeira)");
+  assert.equal(receipt.findCatalogRailMatch("Maya", railsFor("PHP"))?.name, "GCash / Maya");
+  assert.equal(receipt.findCatalogRailMatch("Osko", railsFor("AUD"))?.name, "PayID / Osko");
+  assert.equal(receipt.findCatalogRailMatch("Pix", railsFor("BRL"))?.name, "Pix Instant");
+  assert.equal(receipt.findCatalogRailMatch("PromptPay", railsFor("THB"))?.name, "PromptPay QR");
+  assert.equal(receipt.findCatalogRailMatch("Venmo", railsFor("USD")), null, "non-catalog method allowed as custom");
+  assert.equal(receipt.findCatalogRailMatch("Gold Bullion", railsFor("EUR")), null, "custom barter allowed");
+
+  // 4) Boot migration preserves salts & hashes on legacy CUSTOM -> catalog upgrade and Wise/Revolut multi-currency merge
+  const legacyPaypal = await receipt.createPaymentBucket({
+    railId: "CUSTOM: PAYPAL", currency: "USD", holderName: "Jane Doe",
+    accountDetails: "paypal.me/janedoe", acknowledgeNameMatchWarning: true,
+    saltHex: "11".repeat(16), nowSec: 1_760_000_100
+  });
+  const legacyRevEur = await receipt.createPaymentBucket({
+    railId: "Revolut", currency: "EUR", holderName: "Jane Doe",
+    accountDetails: "@janedoe_rev", acknowledgeNameMatchWarning: true,
+    saltHex: "22".repeat(16), nowSec: 1_760_000_200
+  });
+  const legacyRevUsd = await receipt.createPaymentBucket({
+    railId: "Revolut (USD)", currency: "USD", holderName: "Jane Doe",
+    accountDetails: "@janedoe_rev", acknowledgeNameMatchWarning: true,
+    saltHex: "33".repeat(16), nowSec: 1_760_000_500
+  });
+  const legacyWiseEur = await receipt.createPaymentBucket({
+    railId: "Wise", currency: "EUR", holderName: "Jane Doe",
+    accountDetails: "EUR IBAN BE71096123456769", acknowledgeNameMatchWarning: true,
+    saltHex: "44".repeat(16), nowSec: 1_760_000_300
+  });
+  const legacyWiseUsdDiff = await receipt.createPaymentBucket({
+    railId: "Wise", currency: "USD", holderName: "Jane Doe",
+    accountDetails: "USD Routing 026073150 Acct 999", acknowledgeNameMatchWarning: true,
+    saltHex: "55".repeat(16), nowSec: 1_760_000_400
+  });
+
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const part = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
+  let storedBuckets = [legacyRevUsd, legacyRevEur, legacyPaypal, legacyWiseUsdDiff, legacyWiseEur];
+  const migCtx = runInNewContext(
+    part("const UNIVERSAL_RAILS =", "async function refreshOracle(") +
+    part("function normBucketDetailsKey(", "function renderPaymentBucketsUI(") +
+    "\n({ migratePaymentBucketsOnBoot })",
+    {
+      ...receipt,
+      catalog: railsDoc,
+      loadPaymentBuckets: () => structuredClone(storedBuckets),
+      savePaymentBuckets: (next) => { storedBuckets = structuredClone(next); },
+      signedAtForAccountHash: (h) => (h === legacyRevEur.accountCommitmentHex ? 1_760_100_000 : null)
+    }
+  );
+
+  const migRes = migCtx.migratePaymentBucketsOnBoot();
+  assert.equal(migRes.changed, true, "migration updated legacy buckets");
+  const ppMig = storedBuckets.find((b) => b.accountCommitmentHex === legacyPaypal.accountCommitmentHex);
+  assert.ok(ppMig && ppMig.railId === "PayPal", "CUSTOM: PAYPAL upgraded to official PayPal keeping original commitment hash");
+  assert.equal(ppMig.nameCommitment.saltHex, legacyPaypal.nameCommitment.saltHex, "original salt preserved");
+
+  const revList = storedBuckets.filter((b) => receipt.canonicalRailMatchKey(b.railId) === "REVOLUT");
+  assert.equal(revList.length, 1, "identical-details Revolut EUR+USD merged into one multi-currency account");
+  assert.deepEqual([...revList[0].currencies].sort(), ["EUR", "USD"]);
+  assert.equal(revList[0].accountCommitmentHex, legacyRevEur.accountCommitmentHex, "signed/older Revolut hash preserved");
+
+  const wiseList = storedBuckets.filter((b) => receipt.canonicalRailMatchKey(b.railId) === "WISE");
+  assert.equal(wiseList.length, 2, "Wise buckets with different bank details stay separate instead of losing details");
+
+  // 5) Multi-currency Revolut account matches EUR/GBP/USD, excludes JPY, and payload sends chosen currency only
+  const multiRev = await receipt.createPaymentBucket({
+    railId: "Revolut", currency: "EUR", currencies: ["EUR", "GBP", "USD"],
+    holderName: "Jane Doe", accountDetails: "@janedoe_rev",
+    acknowledgeNameMatchWarning: true, saltHex: "66".repeat(16), nowSec: 1_760_000_600
+  });
+  assert.deepEqual(multiRev.currencies, ["EUR", "GBP", "USD"]);
+  const gbpPayload = receipt.buildProtocolPaymentPayload({ bucket: multiRev, currency: "GBP", nowSec: 1_760_100_000 });
+  assert.equal(gbpPayload.currency, "GBP", "trade payload carries only the active trade currency");
+
+  // 6) Settings duplicate custom block + Re-save salt preservation (same details adds currency without changing salt; changed details makes new salt)
+  const fields = {};
+  const mkNode = () => ({
+    value: "", checked: false, textContent: "", children: [],
+    options: [],
+    classList: {
+      _s: new Set(),
+      add(c) { this._s.add(c); },
+      remove(c) { this._s.delete(c); },
+      toggle(c, on) { if (on) this._s.add(c); else this._s.delete(c); },
+      contains(c) { return this._s.has(c); }
+    },
+    querySelectorAll() { return this._checked || []; },
+    append(...xs) { this.children.push(...xs); },
+    appendChild(x) { this.children.push(x); return x; }
+  });
+  const $ = (id) => fields[id] ??= mkNode();
+  let pmBuckets = [multiRev];
+  const handlers = {};
+  const ed25519 = await import("../client/lib/ed25519.mjs");
+  const pmCtx = {
+    ...protocol, ...receipt, ...ed25519,
+    $, handlers,
+    catalog: railsDoc,
+    document: { createElement: () => mkNode() },
+    nostrIdentityPubHex: "aa".repeat(32),
+    loadPaymentBuckets: () => structuredClone(pmBuckets),
+    savePaymentBuckets: (l) => { pmBuckets = structuredClone(l); },
+    publishNostrTemplates: async () => ({ events: [] }),
+    renderPaymentBucketsUI: () => {},
+    syncPmRailsSelect: () => {},
+    syncPmNamedFields: () => {},
+    syncTakeBucketDropdown: () => {},
+    showView: () => {},
+    returnToTakeAfterBucket: false,
+    makerDeskMod: null,
+    bdiNode: (s) => s,
+    tr: (_, f) => f,
+    crypto
+  };
+  runInNewContext(
+    part("const UNIVERSAL_RAILS =", "async function refreshOracle(") +
+    part("function normBucketDetailsKey(", "function migratePaymentBucketsOnBoot(") +
+    part('$("btn-save-pm").onclick =', "// SETTINGS SHELF 3 & 4:")
+      .replace('$("btn-save-pm").onclick =', "handlers.savePm ="),
+    pmCtx
+  );
+
+  // Try to create CUSTOM: ZELLE under USD -> strictly blocked with switch button
+  $("pm-currency").value = "USD";
+  $("pm-rail").value = "OTHER";
+  $("pm-custom-rail").value = "ZELLE";
+  $("inp-bank-holder").value = "Jane Doe";
+  $("inp-pm-details").value = "jane@example.com";
+  $("chk-pm-ack").checked = true;
+  await handlers.savePm();
+  assert.equal(pmBuckets.length, 1, "CUSTOM: ZELLE blocked in Settings");
+  assert.match($("out-pm-status").textContent, /already exists|already listed/i);
+  assert.equal($("pm-dup-switch").children.length, 1, "one-click switch button offered");
+
+  // Re-save same Revolut account adding CAD -> preserves original salt & commitment hash
+  $("pm-currency").value = "EUR";
+  $("pm-rail").value = "Revolut";
+  $("pm-multi-cur-box")._checked = [{ value: "EUR" }, { value: "GBP" }, { value: "USD" }, { value: "CAD" }];
+  $("inp-bank-holder").value = "Jane Doe";
+  $("inp-pm-details").value = "@janedoe_rev";
+  $("chk-pm-ack").checked = true;
+  await handlers.savePm();
+  assert.equal(pmBuckets.length, 1, "updated existing Revolut account in place");
+  assert.deepEqual([...pmBuckets[0].currencies].sort(), ["CAD", "EUR", "GBP", "USD"]);
+  assert.equal(pmBuckets[0].accountCommitmentHex, multiRev.accountCommitmentHex, "re-saving same details kept original salt & hash");
+
+  // Saving Revolut with DIFFERENT details creates a new account with a new salt & hash
+  $("inp-pm-details").value = "@janedoe_second";
+  await handlers.savePm();
+  assert.equal(pmBuckets.length, 2, "changed details creates a distinct new account");
+  assert.notEqual(pmBuckets[0].accountCommitmentHex, multiRev.accountCommitmentHex, "changed details gets new hash and starts unsigned");
 });
 

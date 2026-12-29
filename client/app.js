@@ -56,6 +56,9 @@ import {
   requiresNamedPaymentBucket,
   classifyPaymentRailForNameWarning,
   railsMatchForBucket,
+  findCatalogRailMatch,
+  getMultiCurrencyFamily,
+  MULTI_CURRENCY_FAMILIES,
   PAYMENT_NAME_MATCH_WARNING,
   PAYMENT_CUSTOM_NAME_WARNING,
   createPaymentBucket,
@@ -1517,6 +1520,20 @@ function syncTakeBucketDropdown(preferId = null) {
   }
   if (preferId && buckets.some((b) => b.id === preferId)) sel.value = preferId;
   else if (buckets.length) sel.value = buckets[0].id;
+  const noteEl = $("take-multi-cur-note");
+  const refreshNote = () => {
+    if (!noteEl) return;
+    const chosen = buckets.find((b) => b.id === sel.value) || null;
+    if (chosen && Array.isArray(chosen.currencies) && chosen.currencies.length > 1) {
+      noteEl.textContent = `Multi-currency ${chosen.railId} account (${chosen.currencies.join(", ")}). This trade uses ${cur} only.`;
+      noteEl.classList.remove("hidden");
+    } else {
+      noteEl.textContent = "";
+      noteEl.classList.add("hidden");
+    }
+  };
+  sel.onchange = refreshNote;
+  refreshNote();
 }
 
 function updateTakeQuoteDisplay() {
@@ -2120,10 +2137,37 @@ function selectedMakeRails() {
 $("btn-make-next-2").onclick = () => {
   const err = $("make-win2-err");
   err.classList.add("hidden");
+  const dupBox = $("mk-dup-switch");
+  if (dupBox) { dupBox.textContent = ""; dupBox.classList.add("hidden"); }
   try {
     const cur = activeMakeCurrency();
     const rails = selectedMakeRails();
     if (!rails.length) throw new Error("Tick at least one payment method (or CUSTOM).");
+    if ($("chk-mk-custom").checked) {
+      const catHit = findCatalogRailMatch(rails[0], railsForCurrency(currencyMetaFor(cur)));
+      if (catHit) {
+        if (dupBox) {
+          const swBtn = document.createElement("button");
+          swBtn.type = "button";
+          swBtn.className = "btn-ghost small";
+          swBtn.textContent = `Use ${catHit.name}`;
+          swBtn.onclick = () => {
+            $("chk-mk-custom").checked = false;
+            $("wrap-mk-custom-fields")?.classList.add("hidden");
+            $("mk-custom-rail").value = "";
+            for (const chk of ($("mk-rails-box")?.querySelectorAll?.("input[type=checkbox]") || [])) {
+              if (chk.value === catHit.name) chk.checked = true;
+            }
+            err.classList.add("hidden");
+            dupBox.textContent = "";
+            dupBox.classList.add("hidden");
+          };
+          dupBox.appendChild(swBtn);
+          dupBox.classList.remove("hidden");
+        }
+        throw new Error(`${catHit.name} already exists for ${cur}. Select ${catHit.name} instead of creating a duplicate custom method.`);
+      }
+    }
     const myOffers = loadMyPostedOffers().filter((o) => !o.paused && o.id !== editingOfferId);
     for (const r of rails) {
       if (myOffers.some((o) => o.side === makeDirection && o.currency === cur && o.rails.some((er) => railsMatchForBucket(er, r)))) {
@@ -2245,6 +2289,12 @@ $("btn-publish").onclick = async () => {
     const amountMax = Number((maxXmr * eff).toFixed(meta.decimals));
     const rails = [...selectedMakeRails()];
     const isCustomRail = $("chk-mk-custom").checked;
+    if (isCustomRail && rails.length) {
+      const catHit = findCatalogRailMatch(rails[0], railsForCurrency(currencyMetaFor(cur)));
+      if (catHit) {
+        throw new Error(`${catHit.name} already exists for ${cur}. Select ${catHit.name} instead of creating a duplicate custom method.`);
+      }
+    }
     const customDetails = isCustomRail ? $("mk-custom-details").value.trim() : "";
     const depBps = Number($("desk-deposit-bps").value || 1500);
     const allowZero = !$("chk-no-newbies").checked;
@@ -3503,6 +3553,104 @@ $("btn-receipt-code").onclick = async () => {
 };
 
 // SETTINGS SHELF 1: Payment Buckets (Salted Name Aging) & Saved Wallets
+function currenciesForMultiFamily(familyKey) {
+  if (!catalog || !familyKey) return [];
+  const out = [];
+  for (const [code, meta] of Object.entries(catalog.currencies || {})) {
+    if ((meta.rails || []).some((r) => getMultiCurrencyFamily(r.name) === familyKey || getMultiCurrencyFamily(r.id) === familyKey)) {
+      out.push(code);
+    }
+  }
+  return out.sort();
+}
+
+function normBucketDetailsKey(details) {
+  return String(details || "").toUpperCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().slice(0, 160);
+}
+
+function migratePaymentBucketsOnBoot() {
+  if (!catalog) return { changed: false, notes: [] };
+  const orig = loadPaymentBuckets();
+  if (!orig.length) return { changed: false, notes: [] };
+  let changed = false;
+  const notes = [];
+  const upgraded = [];
+
+  for (const raw of orig) {
+    if (!raw || typeof raw !== "object") continue;
+    const b = { ...raw };
+    const isCustom = /^(?:CUSTOM|OTHER)\s*:/i.test(String(b.railId || ""));
+    if (isCustom) {
+      const catHit = findCatalogRailMatch(b.railId, railsForCurrency(currencyMetaFor(b.currency)));
+      if (catHit) {
+        b.railId = catHit.name;
+        b.label = catHit.name;
+        changed = true;
+        notes.push(catHit.name);
+      }
+    }
+    const fam = getMultiCurrencyFamily(b.railId);
+    if (fam) {
+      const canonicalName = MULTI_CURRENCY_FAMILIES[fam];
+      if (b.railId !== canonicalName) {
+        b.railId = canonicalName;
+        b.label = canonicalName;
+        changed = true;
+      }
+      const curList = Array.isArray(b.currencies) && b.currencies.length
+        ? [...new Set(b.currencies.map((c) => String(c || "").toUpperCase().trim()).filter(Boolean))].sort()
+        : (b.currency ? [String(b.currency).toUpperCase().trim()] : []);
+      if (!Array.isArray(b.currencies) || b.currencies.length !== curList.length) {
+        b.currencies = curList;
+        changed = true;
+      }
+    }
+    upgraded.push(b);
+  }
+
+  // Merge duplicate Wise/Revolut buckets ONLY when holderName + normalized details are identical (preserving signed/oldest salt & hash)
+  const out = [];
+  const famGroups = new Map();
+  for (const b of upgraded) {
+    const fam = getMultiCurrencyFamily(b.railId);
+    if (!fam) {
+      out.push(b);
+      continue;
+    }
+    const gKey = `${fam}|${String(b.holderName || "").toUpperCase()}|${normBucketDetailsKey(b.accountDetails)}`;
+    if (!famGroups.has(gKey)) famGroups.set(gKey, []);
+    famGroups.get(gKey).push(b);
+  }
+  for (const grp of famGroups.values()) {
+    if (grp.length === 1) {
+      out.push(grp[0]);
+      continue;
+    }
+    changed = true;
+    grp.sort((a, b) => {
+      const sa = signedAtForAccountHash(a.accountCommitmentHex || a.nameCommitment?.commitmentHex) ? 0 : 1;
+      const sb = signedAtForAccountHash(b.accountCommitmentHex || b.nameCommitment?.commitmentHex) ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      return Number(a.createdAt || 0) - Number(b.createdAt || 0);
+    });
+    const primary = { ...grp[0] };
+    const allCurs = new Set();
+    for (const item of grp) {
+      const cs = Array.isArray(item.currencies) && item.currencies.length ? item.currencies : (item.currency ? [item.currency] : []);
+      for (const c of cs) allCurs.add(String(c).toUpperCase().trim());
+    }
+    primary.currencies = [...allCurs].filter(Boolean).sort();
+    primary.currency = primary.currency || primary.currencies[0] || "";
+    notes.push(primary.railId);
+    out.push(primary);
+  }
+
+  if (changed) {
+    savePaymentBuckets(out);
+  }
+  return { changed, notes: [...new Set(notes)] };
+}
+
 function renderPaymentBucketsUI() {
   const list = $("pm-buckets-list");
   if (!list) return;
@@ -3516,7 +3664,8 @@ function renderPaymentBucketsUI() {
     let ageDays = 0;
     try { if (b.nameCommitment) ageDays = evaluateBankCommitmentAge(b.nameCommitment).ageDays; } catch (_) {}
     const st = document.createElement("strong");
-    st.appendChild(bdiNode(`${b.railId} (${b.currency || "ALL"})`));
+    const curLabel = Array.isArray(b.currencies) && b.currencies.length ? b.currencies.join(", ") : (b.currency || "ALL");
+    st.appendChild(bdiNode(`${b.railId} (${curLabel})`));
     const bTrust = bucketTrustStatus(b, b.railId, b.railId.toUpperCase().startsWith("CUSTOM:"), "BUYER");
     const tLbl = formatTrustLabel(bTrust);
     const badge = document.createElement("span");
@@ -3602,9 +3751,39 @@ function syncPmRailsSelect() {
   makerDeskMod?.refreshComboDisplay?.(sel);
   syncPmNamedFields();
 }
+function syncPmMultiCurrencyUI(railVal) {
+  const wrap = $("wrap-pm-multi-cur");
+  const box = $("pm-multi-cur-box");
+  if (!wrap || !box) return;
+  const fam = getMultiCurrencyFamily(railVal);
+  if (!fam) {
+    wrap.classList.add("hidden");
+    box.textContent = "";
+    return;
+  }
+  const activeCur = $("pm-currency")?.value || "EUR";
+  const supported = currenciesForMultiFamily(fam);
+  const prevChecked = new Set([...(box.querySelectorAll?.("input[type=checkbox]:checked") || [])].map((i) => i.value));
+  box.textContent = "";
+  for (const code of supported) {
+    const lbl = document.createElement("label");
+    lbl.className = "chk-row";
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.value = code;
+    chk.checked = code === activeCur || prevChecked.has(code);
+    lbl.append(chk, bdiNode(code));
+    box.appendChild(lbl);
+  }
+  wrap.classList.remove("hidden");
+}
+
 function syncPmNamedFields() {
   const railVal = $("pm-rail").value;
   $("wrap-pm-custom-rail")?.classList.toggle("hidden", railVal !== "OTHER");
+  const dupBox = $("pm-dup-switch");
+  if (dupBox) { dupBox.textContent = ""; dupBox.classList.add("hidden"); }
+  syncPmMultiCurrencyUI(railVal);
   const kind = classifyPaymentRailForNameWarning(railVal);
   const showNamed = kind !== "ANON";
   $("wrap-pm-holder").classList.toggle("hidden", !showNamed);
@@ -3618,12 +3797,75 @@ if ($("pm-custom-rail")) $("pm-custom-rail").oninput = () => { $("pm-custom-rail
 if ($("pm-custom-cur")) $("pm-custom-cur").oninput = () => { $("pm-custom-cur").value = $("pm-custom-cur").value.toUpperCase(); };
 
 $("btn-save-pm").onclick = async () => {
+  const dupBox = $("pm-dup-switch");
+  if (dupBox) { dupBox.textContent = ""; dupBox.classList.add("hidden"); }
   try {
-    const rawRail = $("pm-rail").value;
-    const railName = rawRail === "OTHER" ? `CUSTOM: ${normalizeCustomRailName($("pm-custom-rail").value)}` : rawRail;
     const rawCur = $("pm-currency").value;
     const cur = rawCur === "OTHER" ? String($("pm-custom-cur").value || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) : rawCur;
     if (!cur || cur.length < 2) throw new Error("Enter a custom currency ticker (e.g. THB, CZK, USD).");
+    const rawRail = $("pm-rail").value;
+    if (rawRail === "OTHER") {
+      const catHit = findCatalogRailMatch($("pm-custom-rail").value, railsForCurrency(currencyMetaFor(cur)));
+      if (catHit) {
+        if (dupBox) {
+          const swBtn = document.createElement("button");
+          swBtn.type = "button";
+          swBtn.className = "btn-ghost small";
+          swBtn.textContent = `Use ${catHit.name}`;
+          swBtn.onclick = () => {
+            $("pm-rail").value = catHit.name;
+            $("pm-custom-rail").value = "";
+            makerDeskMod?.refreshComboDisplay?.($("pm-rail"));
+            syncPmNamedFields();
+            $("out-pm-status").textContent = "";
+          };
+          dupBox.appendChild(swBtn);
+          dupBox.classList.remove("hidden");
+        }
+        throw new Error(`${catHit.name} already exists for ${cur}. Select ${catHit.name} instead of creating a duplicate custom method.`);
+      }
+    }
+    const fam = rawRail === "OTHER" ? null : getMultiCurrencyFamily(rawRail);
+    const railName = rawRail === "OTHER"
+      ? `CUSTOM: ${normalizeCustomRailName($("pm-custom-rail").value)}`
+      : (fam ? MULTI_CURRENCY_FAMILIES[fam] : rawRail);
+    const checkedMulti = fam
+      ? [...($("pm-multi-cur-box")?.querySelectorAll?.("input[type=checkbox]:checked") || [])].map((i) => i.value)
+      : [];
+    const selectedCurs = fam
+      ? [...new Set([cur, ...checkedMulti].map((c) => String(c || "").toUpperCase().trim()).filter(Boolean))].sort()
+      : [cur];
+
+    const list = loadPaymentBuckets();
+    let cleanHolderCheck = "";
+    try { cleanHolderCheck = normalizeAccountHolderName($("inp-bank-holder").value); } catch (_) {}
+    const normDetCheck = normBucketDetailsKey($("inp-pm-details").value);
+    const existingSame = list.find((b) =>
+      canonicalRailMatchKey(b.railId) === canonicalRailMatchKey(railName)
+      && String(b.holderName || "") === cleanHolderCheck
+      && normBucketDetailsKey(b.accountDetails) === normDetCheck
+      && (fam || String(b.currency || "").toUpperCase() === cur)
+    ) || null;
+
+    if (existingSame) {
+      const mergedCurs = [...new Set([
+        ...(Array.isArray(existingSame.currencies) ? existingSame.currencies : (existingSame.currency ? [existingSame.currency] : [])),
+        ...selectedCurs
+      ])].filter(Boolean).sort();
+      existingSame.railId = railName;
+      existingSame.label = railName;
+      if (fam || mergedCurs.length > 1) existingSame.currencies = mergedCurs;
+      savePaymentBuckets(list);
+      $("out-pm-status").textContent = `Updated existing ${railName} account (${mergedCurs.join(", ")}) while keeping your verification status.`;
+      renderPaymentBucketsUI();
+      if (returnToTakeAfterBucket) {
+        returnToTakeAfterBucket = false;
+        syncTakeBucketDropdown(existingSame.id);
+        showView("view-take-wizard");
+      }
+      return;
+    }
+
     const saltBytes = new Uint8Array(16);
     crypto.getRandomValues(saltBytes);
     const saltHex = (nostrIdentityPubHex && /^[0-9a-f]{64}$/i.test(nostrIdentityPubHex))
@@ -3633,12 +3875,12 @@ $("btn-save-pm").onclick = async () => {
     const bucket = await createPaymentBucket({
       railId: railName,
       currency: cur,
+      currencies: selectedCurs,
       holderName: $("inp-bank-holder").value,
       accountDetails: $("inp-pm-details").value,
       acknowledgeNameMatchWarning: $("chk-pm-ack").checked,
       saltHex
     });
-    const list = loadPaymentBuckets();
     list.unshift(bucket);
     savePaymentBuckets(list);
 
@@ -4607,6 +4849,10 @@ $("btn-warn-continue").onclick = enterApp;
   updateConnectivityBadge("connecting");
   const railsRes = await fetch("./data/rails.json");
   catalog = await railsRes.json();
+  const mig = migratePaymentBucketsOnBoot();
+  if (mig.changed && $("out-pm-status")) {
+    $("out-pm-status").textContent = `Upgraded saved payment accounts (${mig.notes.join(", ")}) while keeping your verification status.`;
+  }
   await loadLocale(lsGet("xmr_lang", "en") || "en");
   populateStaticCurrencySelects();
   updateNavBadges();

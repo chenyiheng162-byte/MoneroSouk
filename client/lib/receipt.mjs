@@ -113,7 +113,10 @@ const RAIL_ALIAS_MAP = Object.freeze({
   "PROMPTPAY QR": "PROMPTPAY",
   "SEPA": "SEPA",
   "SEPA INSTANT": "SEPA",
+  "SEPA BANK TRANSFER": "SEPA",
   "PAYPAL": "PAYPAL",
+  "PAYPAL FF": "PAYPAL",
+  "PAYPAL FNF": "PAYPAL",
   "PAYPAL F F": "PAYPAL",
   "PAYPAL FRIENDS FAMILY": "PAYPAL",
   "PAYPAL FRIENDS AND FAMILY": "PAYPAL",
@@ -124,13 +127,30 @@ const RAIL_ALIAS_MAP = Object.freeze({
   "ZELLE": "ZELLE",
   "ZELLE DOMESTIC PUSH": "ZELLE",
   "ACH": "ACH",
+  "ACH USD": "ACH",
   "ACH BANK TRANSFER": "ACH",
   "FPS": "FPS",
+  "UK FPS": "FPS",
+  "HK FPS": "FPS",
   "FASTER PAYMENTS": "FPS",
+  "UK FASTER PAYMENTS": "FPS",
+  "UK FASTER PAYMENTS FPS": "FPS",
+  "FASTER PAYMENT SYSTEM": "FPS",
   "INTERAC": "INTERAC",
   "INTERAC E TRANSFER": "INTERAC",
   "THAI INSTANT BANK TRANSFER": "THAI BANK TRANSFER",
   "THAI BANK TRANSFER": "THAI BANK TRANSFER",
+  "PIX": "PIX",
+  "PIX INSTANT": "PIX",
+  "MPESA": "M PESA",
+  "M PESA": "M PESA",
+  "WECHAT": "WECHAT PAY",
+  "WECHAT PAY": "WECHAT PAY",
+  "ALIPAY": "ALIPAY",
+  "LIGHTNING": "BITCOIN LIGHTNING",
+  "BTC LN": "BITCOIN LIGHTNING",
+  "BTC LIGHTNING": "BITCOIN LIGHTNING",
+  "BITCOIN LIGHTNING": "BITCOIN LIGHTNING",
   "CASH IN PERSON": "CASH IN PERSON",
   "CASH BY MAIL": "CASH BY MAIL",
   "CASH BY MAIL TRACKED": "CASH BY MAIL",
@@ -138,11 +158,68 @@ const RAIL_ALIAS_MAP = Object.freeze({
   "CARDLESS ATM": "CARDLESS ATM"
 });
 
+export const MULTI_CURRENCY_FAMILIES = Object.freeze({
+  WISE: "Wise",
+  REVOLUT: "Revolut"
+});
+
 export function canonicalRailMatchKey(railIdOrName) {
   let s = String(railIdOrName || "").normalize("NFKC").trim().toUpperCase();
   if (!s) return "";
   s = s.replace(/^(?:(?:CUSTOM|OTHER)\s*:\s*)+/i, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  if (/^(?:WISE|REVOLUT)\s+[A-Z]{3}$/.test(s)) s = s.split(" ")[0];
   return RAIL_ALIAS_MAP[s] || s;
+}
+
+export function getMultiCurrencyFamily(railIdOrName) {
+  const k = canonicalRailMatchKey(railIdOrName);
+  return Object.prototype.hasOwnProperty.call(MULTI_CURRENCY_FAMILIES, k) ? k : null;
+}
+
+const GENERIC_RAIL_PARTS = new Set([
+  "BANK", "BANK TRANSFER", "TRANSFER", "INSTANT", "INSTANT EFT",
+  "DOMESTIC PUSH", "CASH", "BY MAIL", "L2", "ON CHAIN", "ON CHAIN L2",
+  "TRACKED", "TRACKED MAIL", "PORTUGAL", "MADEIRA", "BALI", "JAKARTA", "TOKYO", "OSAKA"
+]);
+
+function catalogRailMatchKeys(railObj) {
+  const keys = new Set();
+  const add = (raw) => {
+    const k = canonicalRailMatchKey(raw);
+    if (k && k.length >= 2 && !GENERIC_RAIL_PARTS.has(k)) keys.add(k);
+  };
+  const name = String(railObj?.name || "").trim();
+  const id = String(railObj?.id || "").trim();
+  if (id) add(id);
+  if (name) {
+    add(name);
+    const noParens = name.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+    if (noParens) add(noParens);
+    for (const m of name.matchAll(/\(([^)]{2,30})\)/g)) {
+      const inner = String(m[1] || "").trim();
+      if (/^[A-Z0-9-]{3,12}$/.test(inner)) add(inner);
+    }
+    for (const seg of noParens.split("/")) {
+      const clean = seg.trim();
+      if (clean.length >= 3) add(clean);
+    }
+  }
+  return keys;
+}
+
+export function findCatalogRailMatch(rawName, catalogRails = []) {
+  const want = canonicalRailMatchKey(rawName);
+  if (!want || want.length < 2) return null;
+  let fallback = null;
+  for (const r of catalogRails || []) {
+    if (!r || !r.name) continue;
+    const exactName = String(r.name).normalize("NFKC").trim().toUpperCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const rawClean = String(rawName || "").normalize("NFKC").trim().toUpperCase().replace(/^(?:(?:CUSTOM|OTHER)\s*:\s*)+/i, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (exactName === rawClean) return r;
+    const keys = catalogRailMatchKeys(r);
+    if (keys.has(want) && !fallback) fallback = r;
+  }
+  return fallback;
 }
 
 export function railsMatchForBucket(bucketRailId, offerRailId) {
@@ -184,6 +261,7 @@ export async function createPaymentBucket({
   id = "",
   railId,
   currency = "",
+  currencies = null,
   label = "",
   holderName = "",
   accountDetails = "",
@@ -219,11 +297,17 @@ export async function createPaymentBucket({
       await sha256(utf8Bytes(`MONEROSOUK_PAY_ACCT_V1|${commitment.saltHex}|${canonicalRailMatchKey(rail)}|${cleanHolder}|${detNorm}`))
     );
   }
+  const cleanCur = String(currency || "").toUpperCase().trim();
+  const cleanCurs = Array.isArray(currencies) && currencies.length
+    ? [...new Set(currencies.map((c) => String(c || "").toUpperCase().trim()).filter(Boolean))].sort()
+    : (cleanCur ? [cleanCur] : []);
+  const primaryCur = cleanCur || cleanCurs[0] || "";
   return {
     format: PAYMENT_BUCKET_FORMAT,
     id: bucketId,
     railId: rail,
-    currency: String(currency || "").toUpperCase().trim(),
+    currency: primaryCur,
+    ...(cleanCurs.length > 1 || getMultiCurrencyFamily(rail) ? { currencies: cleanCurs.length ? cleanCurs : (primaryCur ? [primaryCur] : []) } : {}),
     label: String(label || rail).trim().slice(0, 60),
     requiresNameMatch: named,
     holderName: cleanHolder,
