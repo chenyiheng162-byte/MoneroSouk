@@ -387,13 +387,34 @@ export async function verifyProtocolPaymentPayload(payload, nowSec = Math.floor(
   if (payload.commitmentHex && String(payload.commitmentHex).toLowerCase() !== check.commitmentHex) {
     throw new Error("BUCKET_COMMITMENT_HEX_MISMATCH");
   }
+  const cleanHolder = normalizeAccountHolderName(payload.committedHolderName);
+  const saltLower = String(nc.saltHex).toLowerCase();
+  const detNormUni = accountDetails.toUpperCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().slice(0, 160);
+  const detNormAscii = accountDetails.toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim().slice(0, 160);
+  const railKeyCur = canonicalRailMatchKey(railId);
+  const railKeyLegacyAscii = String(railId || "").trim().toUpperCase().replace(/^(?:(?:CUSTOM|OTHER)\s*:\s*)+/i, "").replace(/[^A-Z0-9]+/g, " ").trim();
+  const hashAcct = async (rk, dn) => bytesToHex(await sha256(utf8Bytes(`MONEROSOUK_PAY_ACCT_V1|${saltLower}|${rk}|${cleanHolder}|${dn}`)));
+  const expectedAcctHex = await hashAcct(railKeyCur, detNormUni);
+  const allowedAcctHashes = new Set([expectedAcctHex, check.commitmentHex]);
+  allowedAcctHashes.add(await hashAcct(railKeyLegacyAscii, detNormAscii));
+  allowedAcctHashes.add(await hashAcct(railKeyCur, detNormAscii));
+  const fam = getMultiCurrencyFamily(railId);
+  if (fam && /^[A-Z]{3}$/.test(currency)) {
+    allowedAcctHashes.add(await hashAcct(`${fam} ${currency}`, detNormUni));
+    allowedAcctHashes.add(await hashAcct(`${fam} ${currency}`, detNormAscii));
+  }
   const rawAcctHex = String(payload.accountCommitmentHex || "").toLowerCase();
+  if (rawAcctHex) {
+    if (!/^[0-9a-f]{64}$/.test(rawAcctHex) || !allowedAcctHashes.has(rawAcctHex)) {
+      throw new Error("BUCKET_ACCOUNT_COMMITMENT_MISMATCH");
+    }
+  }
   return {
     railId,
     currency,
     requiresNameMatch: requiresNamedPaymentBucket(railId),
-    accountCommitmentHex: /^[0-9a-f]{64}$/.test(rawAcctHex) ? rawAcctHex : check.commitmentHex,
-    committedHolderName: normalizeAccountHolderName(payload.committedHolderName),
+    accountCommitmentHex: rawAcctHex || expectedAcctHex,
+    committedHolderName: cleanHolder,
     commitmentHex: check.commitmentHex,
     nameCommitment: {
       format: BANK_COMMIT_FORMAT,

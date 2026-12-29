@@ -1,0 +1,5 @@
+MoneroSouk v0.3.0-beta.5:
+- Fix Android cold-start WebView/ServiceWorker/foreground-service crash paths
+- Fix offer wallet switching, currency-matched payment accounts, unified fiat amounts, and full 12-decimal XMR display
+- Add PayPal across 20 fiat currencies, block duplicate custom methods, and unify Wise/Revolut multi-currency accounts
+- Persist verified account sign-offs, support Unicode custom methods, and translate form hints and accessibility labels across 26 locales

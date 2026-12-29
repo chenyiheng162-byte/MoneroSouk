@@ -10,7 +10,7 @@
 
 ---
 
-> **MAINNET BETA (`v0.3.0-beta.4`):** MoneroSouk is early open-source software under active development and has not received an independent security audit. Trade limits follow the 13-rank ladder from 0.20 XMR starter to Sultan unlimited. Use small amounts at your own risk and verify GPG signatures ([`VERIFYING.md`](VERIFYING.md)) before running any binary or local bundle.
+> **MAINNET BETA (`v0.3.0-beta.5`):** MoneroSouk is early open-source software under active development and has not received an independent security audit. Trade limits follow the 13-rank ladder from 0.20 XMR starter to Sultan unlimited. Use small amounts at your own risk and verify GPG signatures ([`VERIFYING.md`](VERIFYING.md)) before running any binary or local bundle.
 
 ### Overview
 

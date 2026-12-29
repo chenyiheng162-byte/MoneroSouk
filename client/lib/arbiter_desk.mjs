@@ -456,6 +456,7 @@ function canonicalBucketInProposal(b) {
     accountDetails: String(b.accountDetails || ""),
     addressNote: b.addressNote ? String(b.addressNote) : null,
     commitmentHex: b.commitmentHex ? String(b.commitmentHex).toLowerCase() : null,
+    ...(b.accountCommitmentHex ? { accountCommitmentHex: String(b.accountCommitmentHex).toLowerCase() } : {}),
     nameCommitment: nc
   };
 }

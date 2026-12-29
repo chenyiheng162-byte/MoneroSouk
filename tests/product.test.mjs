@@ -1507,7 +1507,7 @@ test("21: all 29 currencies, 26 locale files, RTL helper and warning-gate onion 
 
 test("22: service worker v2.0.20 lazy-loads non-English locales and fails closed on verification errors", () => {
   const sw = fs.readFileSync(path.join(ROOT, "client/sw.js"), "utf8");
-  assert.ok(sw.includes('const CACHE = "monerosouk-v0.3.0-beta.4";'));
+  assert.ok(sw.includes('const CACHE = "monerosouk-v0.3.0-beta.5";'));
   assert.ok(sw.includes("SW_UNLISTED_ASSET"));
   assert.equal(sw.includes("return fetch(e.request);"), false, "sw.js must never fail open");
   assert.ok(sw.includes("ASSET_HASHES"));
@@ -1829,12 +1829,12 @@ test("27: release pages and docs carry Mainnet Beta, onion-location and zero das
   assert.equal(index.includes("Test network only"), false);
   for (const doc of ["README.md", "VERIFYING.md", "site/verify.html"]) {
     const text = fs.readFileSync(path.join(ROOT, doc), "utf8");
-    assert.ok(/v0\.3\.0-beta\.4/.test(text), `${doc} release tag`);
+    assert.ok(/v0\.3\.0-beta\.5/.test(text), `${doc} release tag`);
     assert.ok(text.includes("13-rank"), `${doc} trade-limit ladder`);
     assert.ok(text.includes("4A72 3993 EA02 5855 E799 A0C1 CF39 A7C1 D2E1 C8EC") || text.includes("4A723993EA025855E799A0C1CF39A7C1D2E1C8EC"), `${doc} fingerprint`);
   }
-  assert.ok(fs.readFileSync(path.join(ROOT, "README.md"), "utf8").includes("v0.3.0-beta.4"));
-  assert.ok(fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8").includes("v0.3.0-beta.4"));
+  assert.ok(fs.readFileSync(path.join(ROOT, "README.md"), "utf8").includes("v0.3.0-beta.5"));
+  assert.ok(fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8").includes("v0.3.0-beta.5"));
 });
 
 test("28: clearnet single-primary broadcast happy path and failover without get_outs retry", async () => {
@@ -3445,7 +3445,7 @@ test("44: beta.6 Chunk 5B native Rust monerosouk CLI interoperates live over Nos
 test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtainium, Zapstore, systemd) & v0.2.0-beta.6 verification docs", async () => {
   const os = await import("node:os");
   const { packageRelease, RELEASE_VERSION, SIGNING_FINGERPRINT } = await import("../scripts/package_release.mjs");
-  assert.equal(RELEASE_VERSION, "0.3.0-beta.4");
+  assert.equal(RELEASE_VERSION, "0.3.0-beta.5");
   assert.equal(SIGNING_FINGERPRINT, "4A723993EA025855E799A0C1CF39A7C1D2E1C8EC");
 
   const zap = fs.readFileSync(path.join(ROOT, "zapstore.yaml"), "utf8");
@@ -3470,7 +3470,7 @@ test("45: beta.6 Chunk 5C release staging, distribution manifests (GitHub, Obtai
 
   for (const rel of ["VERIFYING.md", "site/verify.html", "README.md"]) {
     const doc = fs.readFileSync(path.join(ROOT, rel), "utf8");
-    assert.ok(doc.includes("v0.3.0-beta.4"), `${rel} v0.3.0-beta.4`);
+    assert.ok(doc.includes("v0.3.0-beta.5"), `${rel} v0.3.0-beta.5`);
     assert.equal(doc.includes("/app/#arbiter"), false, `${rel} no stale /app/#arbiter`);
   }
 
@@ -3637,8 +3637,8 @@ test("46: beta.7 Audit Round-2 closes (#1 CRIT arbiter swap/self-deal, #3 kind-3
 test("47: beta.7 Android APK Gradle project, Fastlane metadata, Obtainium & Zapstore v2", () => {
   const gradle = fs.readFileSync(path.join(ROOT, "android/app/build.gradle"), "utf8");
   assert.ok(gradle.includes('applicationId "com.monerosouk.app"'));
-  assert.ok(gradle.includes('versionCode 30004'));
-  assert.ok(gradle.includes('versionName "0.3.0-beta.4"'));
+  assert.ok(gradle.includes('versionCode 30005'));
+  assert.ok(gradle.includes('versionName "0.3.0-beta.5"'));
   assert.ok(gradle.includes("includeInApk = false"), "reproducible APK dependency metadata block stripped");
   assert.equal(gradle.includes("play-services"), false, "zero Google Play Services");
   assert.equal(gradle.includes("firebase"), false, "zero Firebase trackers");
@@ -3659,7 +3659,7 @@ test("47: beta.7 Android APK Gradle project, Fastlane metadata, Obtainium & Zaps
 
   const icon = fs.readFileSync(path.join(ROOT, "fastlane/metadata/android/en-US/images/icon.png"));
   assert.equal(icon.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "valid PNG header");
-  assert.ok(fs.existsSync(path.join(ROOT, "fastlane/metadata/android/en-US/changelogs/30004.txt")));
+  assert.ok(fs.existsSync(path.join(ROOT, "fastlane/metadata/android/en-US/changelogs/30005.txt")));
 
   const zap = fs.readFileSync(path.join(ROOT, "zapstore.yaml"), "utf8");
   assert.ok(zap.includes("repository: https://github.com/expatri0tic/MoneroSouk"));
@@ -5955,7 +5955,7 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
     enhanceSearchableSelect
   } = await import("../client/lib/maker_desk.mjs");
 
-  assert.equal(APP_CLIENT_VERSION, "0.3.0-beta.4");
+  assert.equal(APP_CLIENT_VERSION, "0.3.0-beta.5");
   assert.equal(UNSIGNED_BANK_ACCOUNT_MAX_XMR, 0.2);
   assert.equal(ACCOUNT_SIGN_PURGATORY_SEC, 7 * 86400);
 
@@ -7515,5 +7515,110 @@ test("74: Batch 6 i18n & placeholders (Clint Eastwood everywhere, 26-language fo
   await load("ja");
   assert.equal(phEl.placeholder, ja.pm_holder_ph, "Japanese placeholder applied");
   assert.equal(ariaEl.attrs["aria-label"], ja.settings_title, "Japanese aria-label applied");
+});
+
+test("75: Batch 7 security & v0.3.0-beta.5 release prep (accountCommitmentHex verification & proposal signing, legacy non-English & Wise/Revolut hash migration, version 0.3.0-beta.5 / 30005)", async () => {
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+  const { bytesToHex, sha256, utf8Bytes } = await import("../client/lib/ed25519.mjs");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const receipt = await import("../client/lib/receipt.mjs");
+  const deskMod = await import("../client/lib/arbiter_desk.mjs");
+  const { APP_CLIENT_VERSION } = await import("../client/lib/nostr_client.mjs");
+  const { RELEASE_VERSION } = await import("../scripts/package_release.mjs");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const signOf = (sk) => async (msgHex) => (await signer("BIP340_SIGN", { skHex: sk, msgHex, auxHex: "55".repeat(32) })).sigHex;
+  const wallet = (await signer("ENCODE_ADDRESS", {
+    net: 0,
+    spendPubHex: (await signer("DKG_ID_PUB", { idPrivHex: "71".repeat(32) })).pubHex,
+    viewScalarHex: "72".repeat(32)
+  })).address;
+
+  const now = 1_769_500_000;
+  const bkt = await receipt.createPaymentBucket({
+    railId: "PayPal", currency: "USD", holderName: "Clint Eastwood",
+    accountDetails: "paypal.me/clinteastwood", acknowledgeNameMatchWarning: true,
+    saltHex: "ab".repeat(16), nowSec: now - 86400
+  });
+  const payload = receipt.buildProtocolPaymentPayload({ bucket: bkt, currency: "USD", nowSec: now });
+
+  // 1) Forged/replayed accountCommitmentHex (attempting to steal another verified account's hash) MUST fail closed
+  await assert.rejects(
+    () => receipt.verifyProtocolPaymentPayload({ ...payload, accountCommitmentHex: "ff".repeat(32) }, now),
+    /BUCKET_ACCOUNT_COMMITMENT_MISMATCH/
+  );
+
+  // 2) Legacy beta.4 non-English account hash (ASCII-only normalization) remains accepted so existing users do not drop back to unsigned
+  const zhBkt = await receipt.createPaymentBucket({
+    railId: "CUSTOM: 中文支付", currency: "CNY", holderName: "Clint Eastwood",
+    accountDetails: "微信123456", acknowledgeNameMatchWarning: true,
+    saltHex: "bc".repeat(16), nowSec: now - 86400
+  });
+  const legacyZhHash = bytesToHex(await sha256(utf8Bytes(
+    `MONEROSOUK_PAY_ACCT_V1|${zhBkt.nameCommitment.saltHex}||${zhBkt.holderName}|123456`
+  )));
+  assert.notEqual(legacyZhHash, zhBkt.accountCommitmentHex, "new Unicode hash differs from old beta.4 ASCII-only hash");
+  const legacyZhPayload = receipt.buildProtocolPaymentPayload({
+    bucket: { ...zhBkt, accountCommitmentHex: legacyZhHash },
+    currency: "CNY",
+    nowSec: now
+  });
+  const verifiedLegacyZh = await receipt.verifyProtocolPaymentPayload(legacyZhPayload, now);
+  assert.equal(verifiedLegacyZh.accountCommitmentHex, legacyZhHash, "existing beta.4 non-English account keeps verified hash");
+
+  // 3) Legacy beta.4 regional Wise (GBP) hash remains accepted after migration to unified Wise
+  const wiseBkt = await receipt.createPaymentBucket({
+    railId: "Wise", currency: "GBP", currencies: ["EUR", "GBP"], holderName: "Clint Eastwood",
+    accountDetails: "SORT 23-14-70 ACCT 12345678", acknowledgeNameMatchWarning: true,
+    saltHex: "cd".repeat(16), nowSec: now - 86400
+  });
+  const legacyWiseGbpHash = bytesToHex(await sha256(utf8Bytes(
+    `MONEROSOUK_PAY_ACCT_V1|${wiseBkt.nameCommitment.saltHex}|WISE GBP|${wiseBkt.holderName}|SORT 23 14 70 ACCT 12345678`
+  )));
+  const verifiedLegacyWise = await receipt.verifyProtocolPaymentPayload(
+    receipt.buildProtocolPaymentPayload({ bucket: { ...wiseBkt, accountCommitmentHex: legacyWiseGbpHash }, currency: "GBP", nowSec: now }),
+    now
+  );
+  assert.equal(verifiedLegacyWise.accountCommitmentHex, legacyWiseGbpHash, "migrated Wise (GBP) account keeps verified hash");
+
+  // 4) Signed contract proposal preserves & verifies accountCommitmentHex end-to-end (so seller sign-off matches buyer bucket)
+  const buyerSk = "73".repeat(32);
+  const buyerPub = await pubOf(buyerSk);
+  const prop = await deskMod.buildContractProposal({
+    activeTrade: {
+      tradeId: "TRD-HASH-75",
+      offerId: "ORD-USD-75",
+      offerEventId: "EV-75",
+      roleIndex: 1,
+      receiveAddress: wallet,
+      arbiterPubHex: "34".repeat(32),
+      arbiterFeeAddress: protocol.PROTOCOL_FEE_ADDRESS,
+      principalPiconero: "150000000000",
+      depositBps: 1500,
+      isTier0: false,
+      code: "USD",
+      rail: { name: "PayPal" },
+      baseFiat: 37.56,
+      jitter: { exactAmountToSend: 38.12 },
+      takerCommitWindowMins: 60,
+      protocolBucketPayload: payload
+    },
+    nostrPubHex: buyerPub,
+    signer,
+    signDigest: signOf(buyerSk)
+  });
+  const { verifiedBucket } = await deskMod.verifyContractProposal({ packet: prop, signer, requireSignature: true });
+  assert.equal(verifiedBucket.accountCommitmentHex, bkt.accountCommitmentHex, "seller receives exact buyer accountCommitmentHex");
+
+  // 5) Version consistency across app, Android, changelog, Rust CLI & docs
+  assert.equal(APP_CLIENT_VERSION, "0.3.0-beta.5");
+  assert.equal(RELEASE_VERSION, "0.3.0-beta.5");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version, "0.3.0-beta.5");
+  const gradle = fs.readFileSync(path.join(ROOT, "android/app/build.gradle"), "utf8");
+  assert.ok(gradle.includes("versionCode 30005") && gradle.includes('versionName "0.3.0-beta.5"'));
+  const cl = fs.readFileSync(path.join(ROOT, "fastlane/metadata/android/en-US/changelogs/30005.txt"), "utf8");
+  assert.ok(Buffer.byteLength(cl, "utf8") <= 500 && !/[\u2013\u2014]/.test(cl), "30005.txt <= 500 B and dash-free");
 });
 
