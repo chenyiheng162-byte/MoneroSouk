@@ -4353,25 +4353,15 @@ async function handleIncomingMakerProposal(packet) {
   if (!tid || openTrades.has(tid) || seenProposalTradeIds.has(tid)) return;
 
   const nowSec = Math.floor(Date.now() / 1000);
-  const pendingPropIds = [];
   for (const [k, existing] of openTrades.entries()) {
     if (existing.awaitingMakerAccept || existing.state === "AWAITING_MAKER_DECISION") {
       const exp = Number(existing.requestExpiresAtUnix || (Number(existing.createdAtUnix || 0) + 3600));
       if (nowSec > exp) {
         openTrades.delete(k);
         await journal.clearTrade(k);
-      } else {
-        pendingPropIds.push(existing);
       }
     }
   }
-  if (pendingPropIds.length >= 12) {
-    pendingPropIds.sort((a, b) => Number(a.createdAtUnix || 0) - Number(b.createdAtUnix || 0));
-    const evict = pendingPropIds[0];
-    openTrades.delete(evict.tradeId);
-    await journal.clearTrade(evict.tradeId);
-  }
-  if (openTrades.size >= 24) return;
 
   if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
   const { core, verifiedBucket } = await arbiterDeskMod.verifyContractProposal({
@@ -4421,7 +4411,7 @@ async function handleIncomingMakerProposal(packet) {
 
   const xmr = Number(BigInt(core.amountAtomic)) / 1e12;
   if (matchedOffer.minXmr && xmr + 1e-9 < Number(matchedOffer.minXmr)) return;
-  if (core.initiatorRole === 1 && xmr > 0.2 + 1e-9 && !peerRepCache.has(core.initiatorNostrPub)) {
+  if (((core.initiatorRole === 1 && xmr > 0.2 + 1e-9) || Number(matchedOffer.minAccountAgeDays || 0) > 0 || Number(matchedOffer.minSettledTrades ?? matchedOffer.minPeerTrades ?? 0) > 0) && !peerRepCache.has(core.initiatorNostrPub)) {
     await refreshPeerReputations([core.initiatorNostrPub]);
   }
   const peerRep = peerRepCache.get(core.initiatorNostrPub) || { settledTrades: 0, firstSeenAt: null, ageDays: 0 };
@@ -4461,7 +4451,9 @@ async function handleIncomingMakerProposal(packet) {
   const effMakerRail = matchedOffer.isCustomRail ? `CUSTOM: ${railName}` : railName;
   const timingPolicy = getRailTimingPolicy(effMakerRail);
   if (timingPolicy.requiresNameMatch && Number(matchedOffer.minAccountAgeDays || 0) > 0) {
-    if (!verifiedBucket?.commitmentVerified || Number(verifiedBucket.accountAgeDays || 0) < Number(matchedOffer.minAccountAgeDays)) {
+    const authedSignedAt = signedAtForAccountHash(bucketAccountHash(verifiedBucket), core.initiatorNostrPub);
+    const authedAgeDays = authedSignedAt ? Math.max(0, Math.floor((nowSec - Number(authedSignedAt)) / 86400)) : 0;
+    if (!verifiedBucket?.commitmentVerified || !authedSignedAt || authedAgeDays < Number(matchedOffer.minAccountAgeDays)) {
       return;
     }
   }
@@ -4573,6 +4565,30 @@ async function handleIncomingMakerProposal(packet) {
     }
   };
 
+  const nowCommitSec = Math.floor(Date.now() / 1000);
+  const pendingPropIds = [];
+  for (const [k, existing] of openTrades.entries()) {
+    if (existing.awaitingMakerAccept || existing.state === "AWAITING_MAKER_DECISION") {
+      const exp = Number(existing.requestExpiresAtUnix || (Number(existing.createdAtUnix || 0) + 3600));
+      if (nowCommitSec > exp) {
+        openTrades.delete(k);
+        await journal.clearTrade(k);
+      } else {
+        pendingPropIds.push(existing);
+      }
+    }
+  }
+  const sameSenderPending = pendingPropIds
+    .filter((x) => x.counterpartyPubHex === core.initiatorNostrPub)
+    .sort((a, b) => Number(a.createdAtUnix || 0) - Number(b.createdAtUnix || 0));
+  if (sameSenderPending.length >= 2) {
+    const ownOld = sameSenderPending[0];
+    openTrades.delete(ownOld.tradeId);
+    await journal.clearTrade(ownOld.tradeId);
+    const idx = pendingPropIds.indexOf(ownOld);
+    if (idx >= 0) pendingPropIds.splice(idx, 1);
+  }
+  if (openTrades.has(tid) || pendingPropIds.length >= 12 || openTrades.size >= 24) return;
   openTrades.set(tid, rec);
   await journal.saveCheckpoint(tid, rec.state, rec);
   await syncBackgroundWatcher();

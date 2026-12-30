@@ -1,5 +1,13 @@
 # Critical MoneroSouk paths require @expatri0tic review and CRITICAL-APPROVED comment
+* @expatri0tic
 /critical-pins.json @expatri0tic
+/zapstore.yaml @expatri0tic
+/client/_headers @expatri0tic
+/site/_headers @expatri0tic
+/client/index.html @expatri0tic
+/client/data/ @expatri0tic
+/client/lib/ @expatri0tic
+/client/lib/arbiter_auth.mjs @expatri0tic
 /client/lib/protocol.mjs @expatri0tic
 /client/lib/arbiter_desk.mjs @expatri0tic
 /client/lib/maker_desk.mjs @expatri0tic
@@ -16,6 +24,10 @@
 /client/monero_2of3.wasm @expatri0tic
 /rust-signer/ @expatri0tic
 /rust-cli/ @expatri0tic
+/android/build.gradle @expatri0tic
+/android/settings.gradle @expatri0tic
+/android/gradle.properties @expatri0tic
+/android/app/build.gradle @expatri0tic
 /android/app/src/main/java/ @expatri0tic
 /SHA256SUMS.json @expatri0tic
 /SHA256SUMS.json.asc @expatri0tic

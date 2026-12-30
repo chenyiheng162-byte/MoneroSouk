@@ -443,6 +443,7 @@ function canonicalBucketInProposal(b) {
   if (!b || typeof b !== "object") return null;
   const nc = b.nameCommitment && typeof b.nameCommitment === "object" ? {
     format: String(b.nameCommitment.format || ""),
+    ...(b.nameCommitment.version ? { version: Number(b.nameCommitment.version) } : {}),
     commitmentHex: String(b.nameCommitment.commitmentHex || "").toLowerCase(),
     saltHex: String(b.nameCommitment.saltHex || "").toLowerCase(),
     committedAt: Number(b.nameCommitment.committedAt || 0),
@@ -542,7 +543,7 @@ export async function verifyContractProposal({ packet, signer, requireSignature 
   if (!/^[0-9a-f]{64}$/.test(core.initiatorNostrPub) || !/^[0-9a-f]{64}$/.test(core.initiatorRoomPubHex)) {
     throw new Error("BAD_PROPOSAL_PUBKEY");
   }
-  if (!/^\d+$/.test(core.amountAtomic) || BigInt(core.amountAtomic) <= 0n) throw new Error("BAD_PROPOSAL_AMOUNT");
+  if (!/^\d{1,20}$/.test(core.amountAtomic) || BigInt(core.amountAtomic) <= 0n) throw new Error("BAD_PROPOSAL_AMOUNT");
   if (core.baseFiat != null && (!Number.isFinite(core.baseFiat) || core.baseFiat <= 0)) throw new Error("BAD_PROPOSAL_FIAT");
   const addrOk = await signer("VALIDATE_ADDRESS", { net: 0, address: core.initiatorAddress });
   if (!addrOk || !addrOk.valid) throw new Error("BAD_PROPOSAL_ADDRESS");

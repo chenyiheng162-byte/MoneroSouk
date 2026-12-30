@@ -48,10 +48,11 @@ export async function createBankNameCommitment({
   const ts = Number(nowSec);
   if (!Number.isInteger(ts) || ts <= 0) throw new Error("BANK_COMMIT_BAD_TIMESTAMP");
   const commitmentHex = bytesToHex(
-    await sha256(utf8Bytes(`MONEROSOUK_BANK_HOLDER_V1|${cleanSalt}|${normalized}`))
+    await sha256(utf8Bytes(`MONEROSOUK_BANK_HOLDER_V2|${cleanSalt}|${ts}|${normalized}`))
   );
   return {
     format: BANK_COMMIT_FORMAT,
+    version: 2,
     commitmentHex,
     saltHex: cleanSalt,
     committedAt: ts,
@@ -84,14 +85,27 @@ export async function verifyBankSenderAgainstCommitment({
 }) {
   const age = evaluateBankCommitmentAge(commitment, nowSec);
   const normalized = normalizeAccountHolderName(observedSenderName);
-  const observedHashHex = bytesToHex(
-    await sha256(utf8Bytes(`MONEROSOUK_BANK_HOLDER_V1|${commitment.saltHex.toLowerCase()}|${normalized}`))
+  const saltLow = commitment.saltHex.toLowerCase();
+  const ts = Number(commitment.committedAt);
+  const v2HashHex = bytesToHex(
+    await sha256(utf8Bytes(`MONEROSOUK_BANK_HOLDER_V2|${saltLow}|${ts}|${normalized}`))
   );
-  let diff = 0;
-  for (let i = 0; i < 64; i++) {
-    diff |= observedHashHex.charCodeAt(i) ^ age.commitmentHex.charCodeAt(i);
+  const eqConst = (a, b) => {
+    let d = 0;
+    for (let i = 0; i < 64; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return d === 0;
+  };
+  let observedHashHex = v2HashHex;
+  let match = eqConst(v2HashHex, age.commitmentHex);
+  if (!match && Number(commitment.version || 1) !== 2) {
+    const v1HashHex = bytesToHex(
+      await sha256(utf8Bytes(`MONEROSOUK_BANK_HOLDER_V1|${saltLow}|${normalized}`))
+    );
+    if (eqConst(v1HashHex, age.commitmentHex)) {
+      observedHashHex = v1HashHex;
+      match = true;
+    }
   }
-  const match = diff === 0;
   return {
     match,
     commitmentHex: age.commitmentHex,
@@ -339,6 +353,7 @@ export function buildProtocolPaymentPayload({
     accountCommitmentHex: bucket.accountCommitmentHex || (age ? age.commitmentHex : null),
     nameCommitment: bucket.nameCommitment ? {
       format: bucket.nameCommitment.format,
+      ...(bucket.nameCommitment.version ? { version: Number(bucket.nameCommitment.version) } : {}),
       commitmentHex: String(bucket.nameCommitment.commitmentHex || "").toLowerCase(),
       saltHex: String(bucket.nameCommitment.saltHex || "").toLowerCase(),
       committedAt: Number(bucket.nameCommitment.committedAt || 0),
@@ -377,6 +392,7 @@ export async function verifyProtocolPaymentPayload(payload, nowSec = Math.floor(
   }
   const nc = payload.nameCommitment;
   if (!nc || !payload.committedHolderName) throw new Error("BUCKET_COMMITMENT_PROOF_MISSING");
+  if (Number(nc.committedAt || 0) < 1_700_000_000) throw new Error("BUCKET_COMMITMENT_TIMESTAMP_INVALID");
   if (Number(nc.committedAt || 0) > Number(nowSec) + 300) throw new Error("BUCKET_COMMITMENT_IN_FUTURE");
   const check = await verifyBankSenderAgainstCommitment({
     commitment: nc,
@@ -418,6 +434,7 @@ export async function verifyProtocolPaymentPayload(payload, nowSec = Math.floor(
     commitmentHex: check.commitmentHex,
     nameCommitment: {
       format: BANK_COMMIT_FORMAT,
+      ...(nc.version ? { version: Number(nc.version) } : {}),
       commitmentHex: check.commitmentHex,
       saltHex: String(nc.saltHex).toLowerCase(),
       committedAt: Number(nc.committedAt),

@@ -7622,3 +7622,160 @@ test("75: Batch 7 security & v0.3.0-beta.5 release prep (accountCommitmentHex ve
   assert.ok(Buffer.byteLength(cl, "utf8") <= 500 && !/[\u2013\u2014]/.test(cl), "30005.txt <= 500 B and dash-free");
 });
 
+test("76: Batch 8A Run-8 audit fixes (base-ref critical-pin guard, full CODEOWNERS, memory-only NIP-46 key, timestamp-bound commitment & chain-aged minAccountAgeDays, sentinel rate/fresh-slot/alert guards, mr/pa/pcm forfeiture clause, 20-digit amountAtomic cap)", async () => {
+  const os = await import("node:os");
+  const { execFileSync } = await import("node:child_process");
+  const authMod = await import("../client/lib/arbiter_auth.mjs");
+  const receipt = await import("../client/lib/receipt.mjs");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const deskMod = await import("../client/lib/arbiter_desk.mjs");
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+
+  // 1) CODEOWNERS covers zapstore.yaml, Android gradle files, client/_headers, client/data/, and arbiter_auth.mjs
+  const codeowners = fs.readFileSync(path.join(ROOT, ".github/CODEOWNERS"), "utf8");
+  for (const requiredEntry of [
+    "* @expatri0tic",
+    "/zapstore.yaml",
+    "/android/app/build.gradle",
+    "/android/build.gradle",
+    "/client/lib/arbiter_auth.mjs",
+    "/client/_headers",
+    "/client/data/"
+  ]) {
+    assert.ok(codeowners.includes(requiredEntry), `CODEOWNERS missing ${requiredEntry}`);
+  }
+
+  // 2) check-critical-pins.mjs --base-ref fails if critical-pins.json is rewritten in the same tree
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "msouk-pins-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: tmpRepo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpRepo });
+    execFileSync("git", ["config", "user.name", "test"], { cwd: tmpRepo });
+    fs.mkdirSync(path.join(tmpRepo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(tmpRepo, "src/fee.mjs"), 'export const FEE = "REAL_ADDR";\n');
+    fs.writeFileSync(path.join(tmpRepo, "critical-pins.json"), JSON.stringify({
+      pins: [{ label: "fee", file: "src/fee.mjs", contains: 'export const FEE = "REAL_ADDR";' }]
+    }));
+    execFileSync("git", ["add", "-A"], { cwd: tmpRepo });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: tmpRepo });
+
+    fs.writeFileSync(path.join(tmpRepo, "src/fee.mjs"), 'export const FEE = "ATTACKER_ADDR";\n');
+    fs.writeFileSync(path.join(tmpRepo, "critical-pins.json"), JSON.stringify({
+      pins: [{ label: "fee", file: "src/fee.mjs", contains: 'export const FEE = "ATTACKER_ADDR";' }]
+    }));
+    assert.throws(
+      () => execFileSync(process.execPath, [
+        path.join(ROOT, "scripts/check-critical-pins.mjs"),
+        "--root", tmpRepo,
+        "--base-ref", "HEAD"
+      ], { stdio: "pipe" }),
+      /Command failed/,
+      "rewriting critical-pins.json + code together must fail --base-ref check"
+    );
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+
+  // 3) NIP-46 clientPrivkey stays strictly in memory and never touches sessionStorage or localStorage
+  const sMap = new Map();
+  const lMap = new Map();
+  const prevSess = globalThis.sessionStorage;
+  const prevLoc = globalThis.localStorage;
+  globalThis.sessionStorage = {
+    getItem: (k) => (sMap.has(k) ? sMap.get(k) : null),
+    setItem: (k, v) => sMap.set(k, String(v)),
+    removeItem: (k) => sMap.delete(k)
+  };
+  globalThis.localStorage = {
+    getItem: (k) => (lMap.has(k) ? lMap.get(k) : null),
+    setItem: (k, v) => lMap.set(k, String(v)),
+    removeItem: (k) => lMap.delete(k)
+  };
+  try {
+    sMap.set("monerosouk_nip46_session_v1", '{"clientPrivkey":"' + "11".repeat(32) + '"}');
+    assert.equal(authMod.saveNip46Session({
+      clientPrivkey: "22".repeat(32),
+      remoteSignerPubkey: "33".repeat(32),
+      userPubkey: "44".repeat(32),
+      relays: ["wss://relay.example"]
+    }), true);
+    assert.equal(sMap.size, 0, "sessionStorage purged and never written");
+    assert.equal(lMap.size, 0, "localStorage purged and never written");
+    assert.equal(authMod.loadNip46Session()?.clientPrivkey, "22".repeat(32), "available in memory only");
+    authMod.clearNip46Session();
+    assert.equal(authMod.loadNip46Session(), null);
+  } finally {
+    if (prevSess === undefined) delete globalThis.sessionStorage; else globalThis.sessionStorage = prevSess;
+    if (prevLoc === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLoc;
+  }
+
+  // 4) Name commitment v2 binds committedAt into hash (backdating committedAt fails closed)
+  const nowSec = 1_770_000_000;
+  const bkt = await receipt.createPaymentBucket({
+    railId: "SEPA Instant", currency: "EUR", holderName: "Clint Eastwood",
+    accountDetails: "DE89370400440532013000", acknowledgeNameMatchWarning: true,
+    saltHex: "aa".repeat(16), nowSec: nowSec - 3600
+  });
+  const payPayload = receipt.buildProtocolPaymentPayload({ bucket: bkt, currency: "EUR", nowSec });
+  await assert.rejects(
+    () => receipt.verifyProtocolPaymentPayload({
+      ...payPayload,
+      nameCommitment: { ...payPayload.nameCommitment, committedAt: nowSec - 90 * 86400 }
+    }, nowSec),
+    /BUCKET_COMMITMENT_HASH_MISMATCH/
+  );
+
+  // 5) Marathi, Punjabi, and Pidgin all include the third-party deposit-forfeiture warning sentence
+  const mr = JSON.parse(fs.readFileSync(path.join(ROOT, "client/i18n/mr.json"), "utf8"));
+  const pa = JSON.parse(fs.readFileSync(path.join(ROOT, "client/i18n/pa.json"), "utf8"));
+  const pcm = JSON.parse(fs.readFileSync(path.join(ROOT, "client/i18n/pcm.json"), "utf8"));
+  assert.ok(mr.room_name_mismatch_warn.includes("ठेव") && mr.room_name_mismatch_warn.includes("जप्त"), "mr forfeiture clause");
+  assert.ok(pa.room_name_mismatch_warn.includes("ਜਮ੍ਹਾਂ") && pa.room_name_mismatch_warn.includes("ਜ਼ਬਤ"), "pa forfeiture clause");
+  assert.match(pcm.room_name_mismatch_warn, /third-party.*deposit/i, "pcm forfeiture clause");
+
+  // 6) Oversized >20-digit amountAtomic rejected before BigInt conversion in contract & proposal
+  const abi = await ensureSignerAbi();
+  const signer = async (op, p = {}) => abi.call(op, p);
+  assert.throws(
+    () => protocol.canonicalTradeContract({
+      tradeId: "T-BIG", offerEventId: "E-BIG",
+      buyerNostrPub: "11".repeat(32), sellerNostrPub: "22".repeat(32), arbiterNostrPub: "33".repeat(32),
+      buyerRoomPubHex: "44".repeat(32), sellerRoomPubHex: "55".repeat(32),
+      buyerPayoutAddress: protocol.MAINNET_FEE_ADDRESS,
+      sellerRefundAddress: protocol.MAINNET_FEE_ADDRESS,
+      protocolFeeAddress: protocol.MAINNET_FEE_ADDRESS,
+      arbiterFeeAddress: protocol.MAINNET_FEE_ADDRESS,
+      feeBps: protocol.PROTOCOL_FEE_BPS_NUM,
+      amountAtomic: "9".repeat(5000),
+      paymentWindowSec: 5400
+    }),
+    /BAD_AMOUNT_ATOMIC/
+  );
+  await assert.rejects(
+    () => deskMod.verifyContractProposal({
+      packet: {
+        format: "monerosouk-contract-proposal-v1",
+        tradeId: "T-BIG", offerEventId: "E-BIG", offerId: "O-BIG",
+        initiatorRole: 1, initiatorNostrPub: "11".repeat(32), initiatorRoomPubHex: "22".repeat(32),
+        initiatorAddress: protocol.MAINNET_FEE_ADDRESS, arbiterNostrPub: "33".repeat(32),
+        amountAtomic: "9".repeat(5000), fiatAmount: 100
+      },
+      signer,
+      requireSignature: false
+    }),
+    /BAD_PROPOSAL_AMOUNT/
+  );
+
+  // 7) Post-verify proposal cap, chain-anchored minAccountAgeDays & post-delivery sentinel alert mark
+  const appSrc = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const idxVerifyProp = appSrc.indexOf("verifyContractProposal({");
+  const idxPendingCap = appSrc.indexOf("pendingPropIds.length >= 12");
+  assert.ok(idxVerifyProp > 0 && idxPendingCap > idxVerifyProp, "pending proposal cap runs strictly after verifyContractProposal");
+  assert.ok(appSrc.includes("authedSignedAt = signedAtForAccountHash("), "minAccountAgeDays requires chain-anchored signed account age");
+
+  const senSrc = fs.readFileSync(path.join(ROOT, "scripts/arbiter_sentinel.mjs"), "utf8");
+  const idxDeliver = senSrc.indexOf("await deliverAlert(");
+  const idxMarkAlerted = senSrc.indexOf("alertedTrades.add(tid)");
+  assert.ok(idxDeliver > 0 && idxMarkAlerted > idxDeliver, "alertedTrades marked only after deliverAlert succeeds");
+});
+

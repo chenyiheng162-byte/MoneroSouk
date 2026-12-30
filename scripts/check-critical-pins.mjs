@@ -3,6 +3,7 @@
 // Usage: node scripts/check-critical-pins.mjs [--json]
 // Exits 0 only when every pinned string is present in active (uncommented) code.
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,8 +53,38 @@ const pinsPath = pinsArg >= 0 && process.argv[pinsArg + 1]
   ? resolve(process.argv[pinsArg + 1])
   : resolve(root, "critical-pins.json");
 
-const pins = JSON.parse(readFileSync(pinsPath, "utf8"));
+const baseRefArg = process.argv.indexOf("--base-ref");
+const baseRef = baseRefArg >= 0 && process.argv[baseRefArg + 1] ? String(process.argv[baseRefArg + 1]).trim() : "";
 const failures = [];
+let pinsRaw = readFileSync(pinsPath, "utf8");
+
+if (baseRef) {
+  try {
+    execFileSync("git", ["rev-parse", "--verify", `${baseRef}^{commit}`], { cwd: root, stdio: "pipe" });
+  } catch (err) {
+    failures.push({ label: "critical-pins-base-ref", file: "critical-pins.json", reason: `invalid base ref: ${baseRef}` });
+  }
+  if (!failures.length) {
+    let baseHasPins = false;
+    try {
+      execFileSync("git", ["cat-file", "-e", `${baseRef}:critical-pins.json`], { cwd: root, stdio: "pipe" });
+      baseHasPins = true;
+    } catch (_) {}
+    if (baseHasPins) {
+      const basePinsRaw = execFileSync("git", ["show", `${baseRef}:critical-pins.json`], { cwd: root, encoding: "utf8" });
+      if (pinsRaw !== basePinsRaw) {
+        failures.push({
+          label: "critical-pins-immutable",
+          file: "critical-pins.json",
+          reason: `critical-pins.json differs from ${baseRef}`
+        });
+      }
+      pinsRaw = basePinsRaw;
+    }
+  }
+}
+
+const pins = JSON.parse(pinsRaw);
 
 for (const pin of pins.pins || []) {
   const target = resolve(root, pin.file);

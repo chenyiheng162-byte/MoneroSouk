@@ -544,40 +544,36 @@ export async function startNip46Pairing({
   };
 }
 
+let memoryNip46Session = null;
+
+function scrubLegacyNip46WebStorage() {
+  try { globalThis.sessionStorage?.removeItem(NIP46_SESSION_STORAGE_KEY); } catch (_) {}
+  try { globalThis.localStorage?.removeItem(NIP46_SESSION_STORAGE_KEY); } catch (_) {}
+}
+
 export function saveNip46Session(session) {
   if (!session || !/^[0-9a-f]{64}$/i.test(String(session.clientPrivkey || ""))) return false;
   if (!/^[0-9a-f]{64}$/i.test(String(session.remoteSignerPubkey || ""))) return false;
   if (!/^[0-9a-f]{64}$/i.test(String(session.userPubkey || ""))) return false;
-  const data = {
+  scrubLegacyNip46WebStorage();
+  memoryNip46Session = {
     clientPrivkey: String(session.clientPrivkey).toLowerCase(),
     remoteSignerPubkey: String(session.remoteSignerPubkey).toLowerCase(),
     userPubkey: String(session.userPubkey).toLowerCase(),
     relays: Array.isArray(session.relays) ? session.relays.map(String) : []
   };
-  try {
-    const target = globalThis.sessionStorage || globalThis.localStorage;
-    target?.setItem(NIP46_SESSION_STORAGE_KEY, JSON.stringify(data));
-    if (globalThis.sessionStorage) globalThis.localStorage?.removeItem(NIP46_SESSION_STORAGE_KEY);
-  } catch (_) {}
   return true;
 }
 
 export function loadNip46Session() {
-  try {
-    const target = globalThis.sessionStorage || globalThis.localStorage;
-    const raw = target?.getItem(NIP46_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw);
-    if (!/^[0-9a-f]{64}$/i.test(String(data.clientPrivkey || ""))) return null;
-    if (!/^[0-9a-f]{64}$/i.test(String(data.remoteSignerPubkey || ""))) return null;
-    if (!/^[0-9a-f]{64}$/i.test(String(data.userPubkey || ""))) return null;
-    return { ...data, relays: Array.isArray(data.relays) ? data.relays.map(String) : [] };
-  } catch (_) { return null; }
+  scrubLegacyNip46WebStorage();
+  if (!memoryNip46Session) return null;
+  return { ...memoryNip46Session, relays: [...memoryNip46Session.relays] };
 }
 
 export function clearNip46Session() {
-  try { globalThis.sessionStorage?.removeItem(NIP46_SESSION_STORAGE_KEY); } catch (_) {}
-  try { globalThis.localStorage?.removeItem(NIP46_SESSION_STORAGE_KEY); } catch (_) {}
+  memoryNip46Session = null;
+  scrubLegacyNip46WebStorage();
 }
 
 export async function restoreNip46Signer({ session, signer, relayClient = null, WebSocketImpl = globalThis.WebSocket }) {

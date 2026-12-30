@@ -562,7 +562,7 @@ function canonicalContract(input) {
     if (!(k in input)) throw new Error(`MISSING_CONTRACT_FIELD:${k}`);
     out[k] = k === "feeBps" || k === "paymentWindowSec" ? Number(input[k]) : String(input[k]);
   }
-  if (!out.tradeId || !out.offerEventId) throw new Error("BAD_TRADE_CONTRACT_ID");
+  if (!out.tradeId || out.tradeId.length > 96 || !out.offerEventId || out.offerEventId.length > 128) throw new Error("BAD_TRADE_CONTRACT_ID");
   for (const k of ["buyerNostrPub", "sellerNostrPub", "arbiterNostrPub", "buyerRoomPubHex", "sellerRoomPubHex"]) {
     if (!/^[0-9a-f]{64}$/i.test(out[k])) throw new Error(`BAD_CONTRACT_KEY:${k}`);
     out[k] = out[k].toLowerCase();
@@ -578,7 +578,7 @@ function canonicalContract(input) {
   if (!isMainnetAddress(out.arbiterFeeAddress)) throw new Error("BAD_MAINNET_ADDRESS");
   if (out.protocolFeeAddress !== MAINNET_FEE_ADDRESS) throw new Error("BAD_PROTOCOL_FEE_ADDRESS");
   if (out.feeBps !== PROTOCOL_FEE_BPS_NUM) throw new Error("BAD_FEE_BPS");
-  if (!/^\d+$/.test(out.amountAtomic) || BigInt(out.amountAtomic) <= 0n) throw new Error("BAD_AMOUNT_ATOMIC");
+  if (!/^\d{1,20}$/.test(out.amountAtomic) || BigInt(out.amountAtomic) <= 0n) throw new Error("BAD_AMOUNT_ATOMIC");
   if (BigInt(out.amountAtomic) > MAX_PROTOCOL_TRADE_PICONERO) throw new Error("TRADE_LIMIT_EXCEEDED");
   if (!Number.isInteger(out.paymentWindowSec) || out.paymentWindowSec <= 0) throw new Error("BAD_PAYMENT_WINDOW");
   return out;

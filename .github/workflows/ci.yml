@@ -13,10 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22"
-      - run: node scripts/check-critical-pins.mjs
+      - name: Check critical pins against base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            node scripts/check-critical-pins.mjs --base-ref "origin/$BASE_REF"
+          else
+            node scripts/check-critical-pins.mjs
+          fi
 
   verify-js-and-pwa:
     runs-on: ubuntu-latest

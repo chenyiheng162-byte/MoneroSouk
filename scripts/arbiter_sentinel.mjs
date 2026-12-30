@@ -186,6 +186,32 @@ export async function startArbiterSentinel({
 
   const senderActiveDkgs = new Map();
   const partyActiveDkgs = new Map();
+  const senderVerifyWindow = new Map();
+  const alertingTrades = new Set();
+  let globalVerifyTimes = [];
+  let freshInviteTimes = [];
+  let freshActiveDkgs = 0;
+  let activeVerifies = 0;
+
+  function admitPreVerifyAttempt(senderPub) {
+    if (!/^[0-9a-f]{64}$/.test(senderPub)) return false;
+    if (activeVerifies >= 8) return false;
+    const now = Date.now();
+    globalVerifyTimes = globalVerifyTimes.filter((t) => now - t < 60000);
+    if (globalVerifyTimes.length >= 32) return false;
+    for (const [k, rec] of senderVerifyWindow.entries()) {
+      if (now - rec.startMs > 60000) senderVerifyWindow.delete(k);
+    }
+    const cur = senderVerifyWindow.get(senderPub);
+    if (cur && cur.count >= 8) return false;
+    if (!cur && senderVerifyWindow.size >= 1024) {
+      const oldest = senderVerifyWindow.keys().next().value;
+      if (oldest !== undefined) senderVerifyWindow.delete(oldest);
+    }
+    senderVerifyWindow.set(senderPub, { count: cur ? cur.count + 1 : 1, startMs: cur ? cur.startMs : now });
+    globalVerifyTimes.push(now);
+    return true;
+  }
   function checkPartyRateLimit(partyKey, maxPerWindow = 8) {
     const now = Date.now();
     for (const [k, rec] of partyInviteWindow.entries()) {
@@ -305,20 +331,26 @@ export async function startArbiterSentinel({
         || t.contract?.buyerNostrPub === contract.sellerNostrPub
         || t.contract?.sellerNostrPub === contract.sellerNostrPub
     );
-    const freshCap = maxConcurrentDkgs > 1 ? maxConcurrentDkgs - 1 : 1;
-    if (!isKnownParty && activeDkgs >= freshCap) return;
+    const freshSlotCap = maxConcurrentDkgs >= 3 ? Math.max(1, Math.floor(maxConcurrentDkgs / 2) - 1) : 1;
+    const nowAdm = Date.now();
+    freshInviteTimes = freshInviteTimes.filter((t) => nowAdm - t < 60000);
+    if (!isKnownParty && (freshActiveDkgs >= freshSlotCap || freshInviteTimes.length >= 4)) return;
     if ((partyActiveDkgs.get(contract.buyerNostrPub) || 0) >= 1 || (partyActiveDkgs.get(contract.sellerNostrPub) || 0) >= 1) return;
 
-    const nowAdm = Date.now();
     globalInviteTimes = globalInviteTimes.filter((t) => nowAdm - t < 60000);
     if (globalInviteTimes.length >= maxGlobalInvitesPerMin) return;
     if (!checkPartyRateLimit(`sender:${sender}`, 6) || !checkPartyRateLimit(contract.buyerNostrPub) || !checkPartyRateLimit(contract.sellerNostrPub)) {
       return;
     }
     globalInviteTimes.push(nowAdm);
+    if (!isKnownParty) {
+      freshInviteTimes.push(nowAdm);
+      freshActiveDkgs += 1;
+    }
 
     inflight.add(tradeId);
     activeDkgs += 1;
+    (async () => {
     senderActiveDkgs.set(sender, senderBusy + 1);
     partyActiveDkgs.set(contract.buyerNostrPub, (partyActiveDkgs.get(contract.buyerNostrPub) || 0) + 1);
     partyActiveDkgs.set(contract.sellerNostrPub, (partyActiveDkgs.get(contract.sellerNostrPub) || 0) + 1);
@@ -396,6 +428,7 @@ export async function startArbiterSentinel({
     } finally {
       inflight.delete(tradeId);
       activeDkgs = Math.max(0, activeDkgs - 1);
+      if (!isKnownParty) freshActiveDkgs = Math.max(0, freshActiveDkgs - 1);
       const rem = (senderActiveDkgs.get(sender) || 1) - 1;
       if (rem <= 0) senderActiveDkgs.delete(sender);
       else senderActiveDkgs.set(sender, rem);
@@ -405,6 +438,7 @@ export async function startArbiterSentinel({
         else partyActiveDkgs.set(pk, pr);
       }
     }
+    })();
   }
 
   async function decryptIncomingGiftWrap(ev) {
@@ -429,12 +463,15 @@ export async function startArbiterSentinel({
 
   async function onGiftWrap(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    const senderPub = String(ev.pubkey || "").toLowerCase();
+    if (!admitPreVerifyAttempt(senderPub)) return false;
+    activeVerifies += 1;
     try {
       const msg = await decryptIncomingGiftWrap(ev);
       if (!msg || typeof msg !== "object") return false;
 
       if (msg.type === "trade-invite" || msg.format === INVITE_FORMAT) {
-        void handleInvite(msg, ev);
+        await handleInvite(msg, ev);
         return true;
       }
       if (msg.format === CHAT_MSG_FORMAT) {
@@ -478,22 +515,31 @@ export async function startArbiterSentinel({
           }, null, 2) + "\n",
           { mode: 0o600 }
         );
-        if (!alertedTrades.has(tid)) {
-          alertedTrades.add(tid);
-          const emailObj = buildDisputeAlertEmail({
-            ticket: msg,
-            trade,
-            alertTo,
-            alertFrom,
-            portalUrl
-          });
-          await deliverAlert(emailObj);
+        if (!alertedTrades.has(tid) && !alertingTrades.has(tid)) {
+          alertingTrades.add(tid);
+          try {
+            const emailObj = buildDisputeAlertEmail({
+              ticket: msg,
+              trade,
+              alertTo,
+              alertFrom,
+              portalUrl
+            });
+            const res = await deliverAlert(emailObj);
+            if (!res || res.delivered !== false) {
+              alertedTrades.add(tid);
+            }
+          } finally {
+            alertingTrades.delete(tid);
+          }
         }
         return true;
       }
       return false;
     } catch (_) {
       return false;
+    } finally {
+      activeVerifies = Math.max(0, activeVerifies - 1);
     }
   }
 

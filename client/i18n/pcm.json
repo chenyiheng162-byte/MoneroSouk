@@ -214,7 +214,7 @@
   "room_hold_seller_warn": "4-day hold timer dey count: wait make timer finish before you release Monero so scammer no reverse payment.",
   "room_incoming_req": "New trade request don enter",
   "room_name_match_chk": "I don check my bank or app well-well, sender name match di committed name.",
-  "room_name_mismatch_warn": "If payer name no match, no release Monero at all! Open dispute sharp-sharp.",
+  "room_name_mismatch_warn": "If payer name no match, no release Monero at all! Open dispute sharp-sharp. Third-party transfer fit make sender lose im security deposit.",
   "room_paid_btn": "I Don Send Di Money",
   "room_rate_title": "Give Star and Write Review for Partner",
   "room_return_dep_btn": "Return Deposit and Cancel Deal",
