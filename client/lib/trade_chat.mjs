@@ -234,6 +234,27 @@ export async function wrapChatEnvelope({ msg, fromSeedHex, toPubHex, signer }) {
   });
 }
 
+function admitSenderAttempt(stateHolder, keyField, senderRaw, maxPerSender = 24, maxGlobal = 96) {
+  const sender = String(senderRaw || "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sender)) return false;
+  const now = Date.now();
+  const st = (stateHolder[keyField] ??= { global: [], bySender: new Map() });
+  st.global = st.global.filter((t) => now - t < 60000);
+  if (st.global.length >= maxGlobal) return false;
+  for (const [k, rec] of st.bySender.entries()) {
+    if (now - rec.ts >= 60000) st.bySender.delete(k);
+  }
+  const cur = st.bySender.get(sender);
+  if (cur && cur.count >= maxPerSender) return false;
+  if (!cur && st.bySender.size >= 512) {
+    const oldest = st.bySender.keys().next().value;
+    if (oldest !== undefined) st.bySender.delete(oldest);
+  }
+  st.bySender.set(sender, { count: cur ? cur.count + 1 : 1, ts: cur ? cur.ts : now });
+  st.global.push(now);
+  return true;
+}
+
 export class TradeChatSession {
   constructor({
     tradeId,
@@ -337,6 +358,7 @@ export class TradeChatSession {
 
   async _onEnvelope(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    if (!admitSenderAttempt(this, "_chatWin", ev.pubkey, 24, 96)) return false;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const ck = await conversationKeyFromSigner({
@@ -566,10 +588,7 @@ export class MultiRoomTradeWatcher {
 
   async _handleInboxEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
-    const nowMs = Date.now();
-    this._inboxWindow = (this._inboxWindow || []).filter((t) => nowMs - t < 60000);
-    if (this._inboxWindow.length >= 24) return false;
-    this._inboxWindow.push(nowMs);
+    if (!admitSenderAttempt(this, "_inboxWin", ev.pubkey, 8, 120)) return false;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const plain = await this.decryptInbox(ev.pubkey, ev.content);
@@ -587,6 +606,7 @@ export class MultiRoomTradeWatcher {
 
   async _handleRoomEvent(rec, ev) {
     if (!rec || !ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    if (!admitSenderAttempt(this, "_roomWin", ev.pubkey, 24, 160)) return false;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const ck = await conversationKeyFromSigner({

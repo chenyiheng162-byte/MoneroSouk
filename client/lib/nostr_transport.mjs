@@ -334,15 +334,35 @@ export class NostrRelayClient {
       const sub = this.subscriptions.get(msg[1]);
       if (!sub) return;
       if (sub.seenIds.has(canonicalId)) return;
-      if (sub.inFlight.size >= 64) return;
+      const authorPub = typeof rawEv.pubkey === "string" ? rawEv.pubkey.toLowerCase() : "";
       const canonicalSig = typeof rawEv.sig === "string" ? rawEv.sig.toLowerCase() : "";
+      if (typeof sub.verifyEvent === "function" && (!/^[0-9a-f]{64}$/.test(authorPub) || !/^[0-9a-f]{128}$/.test(canonicalSig))) {
+        return;
+      }
+      const byAuthor = (sub.inFlightByAuthor ??= new Map());
+      const aCur = byAuthor.get(authorPub) || 0;
+      const vCur = sub.verifyingCount || 0;
+      if (aCur >= 8 || sub.inFlight.size >= 64 || (typeof sub.verifyEvent === "function" && vCur >= 32)) return;
       const sigKey = `${canonicalId}:${canonicalSig}`;
       if (sub.inFlight.has(sigKey)) return;
       const ev = { ...rawEv, id: canonicalId };
       sub.inFlight.add(sigKey);
+      byAuthor.set(authorPub, aCur + 1);
+      let countedVerify = false;
+      if (typeof sub.verifyEvent === "function") {
+        sub.verifyingCount = vCur + 1;
+        countedVerify = true;
+      }
       Promise.resolve()
         .then(async () => {
-          if (typeof sub.verifyEvent === "function" && !(await sub.verifyEvent(ev))) return;
+          if (typeof sub.verifyEvent === "function") {
+            const ok = await sub.verifyEvent(ev);
+            if (countedVerify) {
+              sub.verifyingCount = Math.max(0, (sub.verifyingCount || 1) - 1);
+              countedVerify = false;
+            }
+            if (!ok) return;
+          }
           if (sub.seenIds.has(canonicalId)) return;
           const accepted = await sub.handler(ev);
           if (accepted === false) return;
@@ -354,7 +374,11 @@ export class NostrRelayClient {
         })
         .catch(() => {})
         .finally(() => {
+          if (countedVerify) sub.verifyingCount = Math.max(0, (sub.verifyingCount || 1) - 1);
           sub.inFlight.delete(sigKey);
+          const rem = (byAuthor.get(authorPub) || 1) - 1;
+          if (rem <= 0) byAuthor.delete(authorPub);
+          else byAuthor.set(authorPub, rem);
         });
     } else if (type === "OK" && typeof msg[1] === "string") {
       if (!this.publishedIds.has(msg[1])) return;

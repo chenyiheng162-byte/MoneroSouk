@@ -466,6 +466,8 @@ export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, 
           try { if (ws && ws.readyState <= 1) ws.close(); } catch {}
           resolve();
         };
+        const relayMap = new Map();
+        eventsById.set(url, relayMap);
         const timer = setTimeout(done, timeoutMs);
         try {
           ws = new globalThis.WebSocket(url);
@@ -479,11 +481,11 @@ export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, 
               const msg = JSON.parse(raw);
               if (settled || !Array.isArray(msg) || msg[1] !== subId) return;
               if (msg[0] === "EVENT" && msg[2] && typeof msg[2].id === "string") {
-                if (eventsById.size >= 250) { done(); return; }
+                if (relayMap.size >= 250) { done(); return; }
                 const cid = msg[2].id.toLowerCase();
                 if (!/^[0-9a-f]{64}$/.test(cid)) return;
                 const k = `${cid}:${String(msg[2].sig || "").toLowerCase()}`;
-                eventsById.set(k, { ...msg[2], id: cid });
+                relayMap.set(k, { ...msg[2], id: cid });
               } else if (msg[0] === "EOSE") {
                 completed = true;
                 try { ws.send(JSON.stringify(["CLOSE", subId])); } catch {}
@@ -499,21 +501,36 @@ export async function fetchOffersOnceLowData({ relays = DEFAULT_RELAYS, filter, 
       })
   );
   await Promise.all(perRelay);
-  const all = [...eventsById.values()];
+  const relayBuckets = [...eventsById.values()].map((m) => [...m.values()]);
+  const totalRaw = relayBuckets.reduce((sum, arr) => sum + arr.length, 0);
   if (typeof verifyEvent !== "function") {
-    if (requireResponse && !completed && !all.length) throw new Error("NO_RELAY_RESPONSE");
-    return all;
+    const flat = [];
+    const seenRaw = new Set();
+    for (const arr of relayBuckets) {
+      for (const ev of arr) {
+        if (seenRaw.has(ev.id)) continue;
+        seenRaw.add(ev.id);
+        flat.push(ev);
+        if (flat.length >= 250) break;
+      }
+      if (flat.length >= 250) break;
+    }
+    if (requireResponse && !completed && !flat.length) throw new Error("NO_RELAY_RESPONSE");
+    return flat;
   }
   const out = [];
   const seen = new Set();
-  for (const ev of all) {
-    if (seen.has(ev.id)) continue;
-    if (await verifyEvent(ev)) {
-      seen.add(ev.id);
-      out.push(ev);
+  for (const arr of relayBuckets) {
+    for (const ev of arr) {
+      if (out.length >= 250) break;
+      if (seen.has(ev.id)) continue;
+      if (await verifyEvent(ev)) {
+        seen.add(ev.id);
+        out.push(ev);
+      }
     }
   }
-  if (requireResponse && ((!completed && !out.length) || (all.length > 0 && !out.length))) {
+  if (requireResponse && ((!completed && !out.length) || (totalRaw > 0 && !out.length))) {
     throw new Error("NO_RELAY_RESPONSE");
   }
   return out;

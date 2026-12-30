@@ -1,6 +1,7 @@
 import { bytesToHex, hexToBytes, sha256, utf8Bytes } from "./ed25519.mjs";
 import { conversationKeyFromSigner, encrypt as nip44Encrypt, decrypt as nip44Decrypt } from "./nip44.mjs";
 import { PROTOCOL_FEE_BPS_NUM, PROTOCOL_FEE_ADDRESS } from "./protocol.mjs";
+import { verifyNostrEvent } from "./nostr_transport.mjs";
 export const KIND_ROOM_RUMOR = 24200;
 export const KIND_GIFT_WRAP = 1059;
 export const ROLE_INDEX = { BUYER: 1, SELLER: 2, ARBITER: 3 };
@@ -175,7 +176,9 @@ export class TradeRoomCeremony {
   }
   attach() {
     if (this.unsubscribe) return this.unsubscribe;
-    this.unsubscribe = this.transport.subscribe(this.roomPubHex, (env) => this._onEnvelope(env));
+    this.unsubscribe = this.transport.subscribe(this.roomPubHex, (env) => this._onEnvelope(env), {
+      verifyEvent: (ev) => verifyNostrEvent(ev, this.signer)
+    });
     return this.unsubscribe;
   }
   detach() {
@@ -223,10 +226,27 @@ export class TradeRoomCeremony {
   }
   _put(round, role, payload, attempt = "") {
     if (!this._validRoundAttempt(round, attempt)) return;
-    if (![1, 2, 3].includes(Number(role))) return;
-    const k = this._key(round, role, attempt);
+    const rNum = Number(role);
+    if (![1, 2, 3].includes(rNum)) return;
+    if (this.depositReady && (round === "ID_PUB" || round === "DKG_R1" || round === "DKG_R2" || round === "DKG_FINALIZED")) return;
+    if (Array.isArray(this._activeCoalition) && /^(?:TX|ESCROW|SIGN)_/.test(round) && !this._activeCoalition.includes(rNum)) {
+      return;
+    }
+    const k = this._key(round, rNum, attempt);
     if (this.received.has(k)) return;
-    if (this.received.size >= 64) return;
+    const sameRoundRole = [];
+    for (const ek of this.received.keys()) {
+      const ps = ek.split("|");
+      if (ps[0] === round && Number(ps[2]) === rNum) sameRoundRole.push(ek);
+    }
+    while (sameRoundRole.length >= 4) {
+      this.received.delete(sameRoundRole.shift());
+    }
+    while (this.received.size >= 64) {
+      const oldest = this.received.keys().next().value;
+      if (oldest === undefined) break;
+      this.received.delete(oldest);
+    }
     this.received.set(k, payload);
     const remaining = this.waiters.filter(
       (w) => w.round === round && (w.attempt === null || (w.attempt || "") === attempt)
@@ -329,6 +349,13 @@ export class TradeRoomCeremony {
   }
   async _onEnvelope(env) {
     if (!env || env.kind !== KIND_GIFT_WRAP || typeof env.content !== "string" || env.content.length > 131072) return false;
+    const nowMs = Date.now();
+    this._envTimes = (this._envTimes || []).filter((t) => nowMs - t < 10000);
+    if (this._envTimes.length >= 120) return false;
+    this._envTimes.push(nowMs);
+    if (typeof env.sig === "string" && !(this.transport && this.transport.subscriptions instanceof Map)) {
+      if (!(await verifyNostrEvent(env, this.signer))) return false;
+    }
     for (const peer of this.peers) {
       if (peer.role === this.roleIndex) continue;
       try {
@@ -461,6 +488,7 @@ export class TradeRoomCeremony {
   }) {
     const coalition = [...coalitionInput].sort((a, b) => a - b);
     if (!coalition.includes(this.roleIndex)) throw new Error("NOT_IN_COALITION");
+    this._activeCoalition = coalition;
     if (coalition.length < 2) throw new Error("SIGNING_BELOW_THRESHOLD");
     if (!this.keysHex || !this.depositAddress) throw new Error("DKG_NOT_FINALIZED");
     if (Number(tipBps) < PROTOCOL_FEE_BPS_NUM || Number(tipBps) > 250) {
@@ -553,6 +581,7 @@ export class TradeRoomCeremony {
     const done = await this.signer("TX_COMPLETE", { handle: this.signHandle, shares });
     await this._send("TX_COMPLETE", { attempt, txidHex: done.txidHex }, attempt);
     await this._waitFor("TX_COMPLETE", coalition, attempt);
+    this._activeCoalition = null;
     this.state = "TX_SIGNED";
     await this._persist("TX_SIGNED");
     return {
@@ -588,6 +617,7 @@ export class TradeRoomCeremony {
       throw new Error("BAD_COALITION");
     }
     if (!coalition.includes(this.roleIndex)) throw new Error("SELF_NOT_IN_COALITION");
+    this._activeCoalition = coalition;
     if (!primaryRecipient) throw new Error("PRIMARY_RECIPIENT_REQUIRED");
     const secAmt = BigInt(secondaryAmount || 0);
     const secAddr = String(secondaryRecipient || "");
@@ -713,6 +743,7 @@ export class TradeRoomCeremony {
     const done = await this.signer("TX_COMPLETE", { handle: this.signHandle, shares });
     await this._send("ESCROW_COMPLETE", { attempt, txidHex: done.txidHex }, attempt);
     await this._waitFor("ESCROW_COMPLETE", coalition, attempt);
+    this._activeCoalition = null;
     this.state = "TX_SIGNED";
     await this._persist("TX_SIGNED");
     return {

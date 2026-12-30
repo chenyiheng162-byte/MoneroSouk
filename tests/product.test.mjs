@@ -2587,7 +2587,7 @@ test("38: beta.6 audit fixes (NIP-46 secret, handshake binding, pipe attempt, se
   for (let i = 0; i < 80; i++) {
     room._put("TX_PROPOSAL", 2, { ok: i }, i.toString(16).padStart(16, "0"));
   }
-  assert.equal(room.received.size, 64);
+  assert.equal(room.received.size, 4);
 
   // 5) NostrRelayClient does not poison seenIds on forged event and ignores unsolicited OK (Audit #8, #15)
   let delivered = [];
@@ -2741,9 +2741,10 @@ test("39: beta.6 Chunk 2A anon nyms, encrypted backup, dual-deposit Tier-0/Tier-
       content: JSON.stringify({
         contractDigestHex: sb.digestHex,
         contractSignatures: dualSigs,
+        contract: sb.contract,
         buyerNostrPub: buyerPub,
         sellerNostrPub: sellerPub,
-        principalAtomic: "1000000000000",
+        principalAtomic: sb.contract.amountAtomic,
         settlementTxid: txGood,
         disputed: false
       })
@@ -2774,7 +2775,7 @@ test("39: beta.6 Chunk 2A anon nyms, encrypted backup, dual-deposit Tier-0/Tier-
     verifyEvent: (ev) => verifyNostrEvent(ev, signer),
     signer,
     confirmedFeeProofs: new Map([
-      [txGood, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "10000000000", confirmations: 12, contractDigestHex: sb.digestHex, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
+      [txGood, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "10000000000", confirmations: 12, blockTimestamp: rGood.created_at - 60, contractDigestHex: sb.digestHex, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
       [txFake, { feeAddress: MAINNET_RECIPIENT, feeAmountAtomic: "10000000000", confirmations: 12, contractDigestHex: "ab".repeat(32), buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]
     ])
   });
@@ -3906,7 +3907,17 @@ test("50: beta.9 wash-resistant dual-signed reputation, local bank-name commitme
   // 1) Wash-trading defense: single-party receipt rejected, self-trade rejected, global settlementTxid counted once
   const aSk = "61".repeat(32), bSk = "62".repeat(32), cSk = "63".repeat(32), dSk = "64".repeat(32);
   const aPub = await pubOf(aSk), bPub = await pubOf(bSk), cPub = await pubOf(cSk), dPub = await pubOf(dSk);
-  const digestAB = "12".repeat(32), digestCD = "34".repeat(32);
+  const _proto50 = await import("../client/lib/protocol.mjs");
+  const cAB = _proto50.canonicalTradeContract({
+    tradeId: "TRD-50-AB", offerEventId: "EV-50-AB",
+    buyerNostrPub: aPub, sellerNostrPub: bPub, arbiterNostrPub: dPub,
+    buyerRoomPubHex: "71".repeat(32), sellerRoomPubHex: "72".repeat(32),
+    buyerPayoutAddress: MAINNET_RECIPIENT, sellerRefundAddress: MAINNET_FEE_ADDRESS,
+    protocolFeeAddress: MAINNET_FEE_ADDRESS, arbiterFeeAddress: MAINNET_FEE_ADDRESS,
+    feeBps: 100, amountAtomic: "500000000000", paymentWindowSec: 5400
+  });
+  const cCD = _proto50.canonicalTradeContract({ ...cAB, tradeId: "TRD-50-CD", buyerNostrPub: cPub, sellerNostrPub: dPub, arbiterNostrPub: aPub });
+  const digestAB = await _proto50.tradeContractDigestHex(cAB), digestCD = await _proto50.tradeContractDigestHex(cCD);
   const sharedTxid = "78".repeat(32);
 
   const honestEv = await signNostrEvent({
@@ -3914,6 +3925,7 @@ test("50: beta.9 wash-resistant dual-signed reputation, local bank-name commitme
       ...buildSignedTradeReceiptTemplate({
         contractDigestHex: digestAB,
         contractSignatures: { buyer: await signMsg(aSk, digestAB), seller: await signMsg(bSk, digestAB) },
+        contract: cAB,
         buyerNostrPub: aPub,
         sellerNostrPub: bPub,
         principalAtomic: "500000000000",
@@ -3931,6 +3943,7 @@ test("50: beta.9 wash-resistant dual-signed reputation, local bank-name commitme
       ...buildSignedTradeReceiptTemplate({
         contractDigestHex: digestCD,
         contractSignatures: { buyer: await signMsg(cSk, digestCD), seller: await signMsg(dSk, digestCD) },
+        contract: cCD,
         buyerNostrPub: cPub,
         sellerNostrPub: dPub,
         principalAtomic: "500000000000",
@@ -3963,8 +3976,8 @@ test("50: beta.9 wash-resistant dual-signed reputation, local bank-name commitme
 
   const honestBody = JSON.parse(honestEv.content);
   const proofs = new Map([
-    [sharedTxid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, contractDigestHex: honestBody.contractDigestHex, buyerNostrPub: honestBody.buyerNostrPub, sellerNostrPub: honestBody.sellerNostrPub }],
-    ["90".repeat(32), { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, contractDigestHex: "56".repeat(32), buyerNostrPub: cPub, sellerNostrPub: dPub }]
+    [sharedTxid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, blockTimestamp: 1_800_000_050, contractDigestHex: honestBody.contractDigestHex, buyerNostrPub: honestBody.buyerNostrPub, sellerNostrPub: honestBody.sellerNostrPub }],
+    ["90".repeat(32), { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, blockTimestamp: 1_800_000_050, contractDigestHex: "56".repeat(32), buyerNostrPub: cPub, sellerNostrPub: dPub }]
   ]);
 
   const repA = await evaluateFeeAnchoredReputation({
@@ -4305,13 +4318,24 @@ test("54: Issue #27 fixes (end-to-end ArbiterRuling producer->delivery->release,
 
   const aSk = "51".repeat(32), bSk = "52".repeat(32), cSk = "53".repeat(32), dSk = "54".repeat(32);
   const [aPub, bPub, cPub, dPub] = await Promise.all([pubOf(aSk), pubOf(bSk), pubOf(cSk), pubOf(dSk)]);
-  const txid = "88".repeat(32), digHonest = "1a".repeat(32), digBack = "2b".repeat(32);
+  const _proto54 = await import("../client/lib/protocol.mjs");
+  const cHonest54 = _proto54.canonicalTradeContract({
+    tradeId: "TRD-54-H", offerEventId: "EV-54-H",
+    buyerNostrPub: aPub, sellerNostrPub: bPub, arbiterNostrPub: dPub,
+    buyerRoomPubHex: "73".repeat(32), sellerRoomPubHex: "74".repeat(32),
+    buyerPayoutAddress: MAINNET_RECIPIENT, sellerRefundAddress: MAINNET_FEE_ADDRESS,
+    protocolFeeAddress: MAINNET_FEE_ADDRESS, arbiterFeeAddress: MAINNET_FEE_ADDRESS,
+    feeBps: 100, amountAtomic: "500000000000", paymentWindowSec: 5400
+  });
+  const cBack54 = _proto54.canonicalTradeContract({ ...cHonest54, tradeId: "TRD-54-B", buyerNostrPub: cPub, sellerNostrPub: dPub, arbiterNostrPub: aPub });
+  const txid = "88".repeat(32), digHonest = await _proto54.tradeContractDigestHex(cHonest54), digBack = await _proto54.tradeContractDigestHex(cBack54);
   const blockTs = 1_800_050_000;
   const backdatedCopycat = await signNostrEvent({
     event: {
       ...buildSignedTradeReceiptTemplate({
         contractDigestHex: digBack,
         contractSignatures: { buyer: await signMsg(cSk, digBack), seller: await signMsg(dSk, digBack) },
+        contract: cBack54,
         buyerNostrPub: cPub, sellerNostrPub: dPub, principalAtomic: "500000000000", settlementTxid: txid
       }),
       created_at: blockTs - 7200
@@ -4323,6 +4347,7 @@ test("54: Issue #27 fixes (end-to-end ArbiterRuling producer->delivery->release,
       ...buildSignedTradeReceiptTemplate({
         contractDigestHex: digHonest,
         contractSignatures: { buyer: await signMsg(aSk, digHonest), seller: await signMsg(bSk, digHonest) },
+        contract: cHonest54,
         buyerNostrPub: aPub, sellerNostrPub: bPub, principalAtomic: "500000000000", settlementTxid: txid
       }),
       created_at: blockTs + 60
@@ -4925,6 +4950,7 @@ test("56: v0.3.0-beta.3 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poiso
   const poisonTpl = buildSignedTradeReceiptTemplate({
     contractDigestHex: bSigned.digestHex,
     contractSignatures,
+    contract: bSigned.contract,
     buyerNostrPub: buyerPub,
     sellerNostrPub: sellerPub,
     principalAtomic: principalAtomic.toString(),
@@ -4948,6 +4974,7 @@ test("56: v0.3.0-beta.3 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poiso
   const reviewTpl = buildSignedTradeReceiptTemplate({
     contractDigestHex: bSigned.digestHex,
     contractSignatures,
+    contract: bSigned.contract,
     buyerNostrPub: buyerPub,
     sellerNostrPub: sellerPub,
     principalAtomic: principalAtomic.toString(),
@@ -4978,6 +5005,7 @@ test("56: v0.3.0-beta.3 live VERIFY_FEE_OUTPUT confirmedFeeProofs builder, poiso
   const replayTpl = buildSignedTradeReceiptTemplate({
     contractDigestHex: a1Sig.digestHex,
     contractSignatures: { buyer: a1Sig.sigHex, seller: a2Sig.sigHex },
+    contract: a1Sig.contract,
     buyerNostrPub: atk1Pub,
     sellerNostrPub: atk2Pub,
     principalAtomic: principalAtomic.toString(),
@@ -5774,15 +5802,24 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
   );
 
   // 5) Unilateral receipt disputed=true ignored unless dual-attested or signed arbiter ruling attached
-  const cDigest = "55".repeat(32);
+  const _proto60 = await import("../client/lib/protocol.mjs");
+  const c60 = _proto60.canonicalTradeContract({
+    tradeId: "TRD-60-DISP", offerEventId: "EV-60-DISP",
+    buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, arbiterNostrPub: arbPub,
+    buyerRoomPubHex: "75".repeat(32), sellerRoomPubHex: "76".repeat(32),
+    buyerPayoutAddress: validAddr, sellerRefundAddress: validAddr,
+    protocolFeeAddress: MAINNET_FEE_ADDRESS, arbiterFeeAddress: MAINNET_FEE_ADDRESS,
+    feeBps: 100, amountAtomic: "500000000000", paymentWindowSec: 5400
+  });
+  const cDigest = await _proto60.tradeContractDigestHex(c60);
   const txid = "66".repeat(32);
   const sigs = { buyer: await signOf(buyerSk)(cDigest), seller: await signOf(sellerSk)(cDigest) };
   const proofs = new Map([[txid, { feeAddress: MAINNET_FEE_ADDRESS, feeAmountAtomic: "5000000000", confirmations: 15, blockTimestamp: now60 - 600, contractDigestHex: cDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]]);
-  const rBuyer = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: false }), created_at: now60 - 500 }, skHex: buyerSk, signer });
-  const rSellerSpite = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: true }), created_at: now60 - 480 }, skHex: sellerSk, signer });
+  const rBuyer = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, contract: c60, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: false }), created_at: now60 - 500 }, skHex: buyerSk, signer });
+  const rSellerSpite = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, contract: c60, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: true }), created_at: now60 - 480 }, skHex: sellerSk, signer });
   const repOneSide = await evaluateFeeAnchoredReputation({ pubkey: buyerPub, receiptEvents: [rBuyer, rSellerSpite], confirmedFeeProofs: proofs, verifyEvent: verifyEv, signer, nowSec: now60 });
   assert.equal(repOneSide.disputes, 0);
-  const rBuyerAlsoDisputed = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: true }), created_at: now60 - 470 }, skHex: buyerSk, signer });
+  const rBuyerAlsoDisputed = await signNostrEvent({ event: { ...buildSignedTradeReceiptTemplate({ contractDigestHex: cDigest, contractSignatures: sigs, contract: c60, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, principalAtomic: "500000000000", settlementTxid: txid, disputed: true }), created_at: now60 - 470 }, skHex: buyerSk, signer });
   const repDual = await evaluateFeeAnchoredReputation({ pubkey: buyerPub, receiptEvents: [rSellerSpite, rBuyerAlsoDisputed], confirmedFeeProofs: proofs, verifyEvent: verifyEv, signer, nowSec: now60 });
   assert.equal(repDual.disputes, 1);
 
@@ -6072,7 +6109,16 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
 
   // Trade settles on Day 14 -> seller signs off buyer's accountCommitmentHex -> 7-day post-trade purgatory runs Day 14..21
   const tradeSettledAt = now0 + 14 * 86400;
-  const digestHex = "56".repeat(32);
+  const _proto61 = await import("../client/lib/protocol.mjs");
+  const c61 = _proto61.canonicalTradeContract({
+    tradeId: "TRD-61-PURG", offerEventId: "EV-61-PURG",
+    buyerNostrPub: buyerPub, sellerNostrPub: makerPub, arbiterNostrPub: "34".repeat(32),
+    buyerRoomPubHex: "77".repeat(32), sellerRoomPubHex: "78".repeat(32),
+    buyerPayoutAddress: MAINNET_FEE_ADDRESS, sellerRefundAddress: MAINNET_FEE_ADDRESS,
+    protocolFeeAddress: MAINNET_FEE_ADDRESS, arbiterFeeAddress: MAINNET_FEE_ADDRESS,
+    feeBps: 100, amountAtomic: "180000000000", paymentWindowSec: 5400
+  });
+  const digestHex = await _proto61.tradeContractDigestHex(c61);
   const txid = "89".repeat(32);
   const sigs = {
     buyer: await signMsg(buyerSk, digestHex),
@@ -6086,6 +6132,7 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
       ...buildSignedTradeReceiptTemplate({
         contractDigestHex: digestHex,
         contractSignatures: sigs,
+        contract: c61,
         buyerNostrPub: buyerPub,
         sellerNostrPub: makerPub,
         principalAtomic: "180000000000",
@@ -6124,6 +6171,7 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
       ...buildSignedTradeReceiptTemplate({
         contractDigestHex: digestHex,
         contractSignatures: sigs,
+        contract: c61,
         buyerNostrPub: buyerPub,
         sellerNostrPub: makerPub,
         principalAtomic: "180000000000",
@@ -7777,5 +7825,328 @@ test("76: Batch 8A Run-8 audit fixes (base-ref critical-pin guard, full CODEOWNE
   const idxDeliver = senSrc.indexOf("await deliverAlert(");
   const idxMarkAlerted = senSrc.indexOf("alertedTrades.add(tid)");
   assert.ok(idxDeliver > 0 && idxMarkAlerted > idxDeliver, "alertedTrades marked only after deliverAlert succeeds");
+});
+
+test("77: Batch 8B Run-8 audit fixes (1-piconero fee & unsigned-principal rejection, required blockTimestamp, post-verify lookup budget, per-relay offer quota, per-sender inbox/transport caps, ceremony coalition isolation & monotonic arbiter revocation)", async () => {
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const transport = await import("../client/lib/nostr_transport.mjs");
+  const book = await import("../client/lib/nostr_client.mjs");
+  const makerDesk = await import("../client/lib/maker_desk.mjs");
+  const portal = await import("../client/lib/arbiter_portal.mjs");
+  const chatMod = await import("../client/lib/trade_chat.mjs");
+  const roomMod = await import("../client/lib/trade_room.mjs");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const verifyEv = (ev) => transport.verifyNostrEvent(ev, signer);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const signOf = (sk) => async (msgHex) => (await signer("BIP340_SIGN", { skHex: sk, msgHex, auxHex: "66".repeat(32) })).sigHex;
+
+  const buyerSk = "81".repeat(32), sellerSk = "82".repeat(32), arbSk = "83".repeat(32), spamSk = "84".repeat(32);
+  const [buyerPub, sellerPub, arbPub, spamPub] = await Promise.all([pubOf(buyerSk), pubOf(sellerSk), pubOf(arbSk), pubOf(spamSk)]);
+  const addr = protocol.MAINNET_FEE_ADDRESS;
+  const nowSec = 1_771_000_000;
+  const blockTs = nowSec - 600;
+
+  // 1) Medium #2 + Monerostar #1: 1-piconero fee (principal=99) AND tampered/missing signed contract principalAtomic are rejected
+  const dustContract = protocol.canonicalTradeContract({
+    tradeId: "TRD-DUST-77", offerEventId: "EV-DUST-77",
+    buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, arbiterNostrPub: arbPub,
+    buyerRoomPubHex: "11".repeat(32), sellerRoomPubHex: "22".repeat(32),
+    buyerPayoutAddress: addr, sellerRefundAddress: addr,
+    protocolFeeAddress: addr, arbiterFeeAddress: addr,
+    feeBps: 100, amountAtomic: "99", paymentWindowSec: 5400
+  });
+  const dustDigest = await protocol.tradeContractDigestHex(dustContract);
+  const dustSigs = { buyer: await signOf(buyerSk)(dustDigest), seller: await signOf(sellerSk)(dustDigest) };
+  const dustEv = await transport.signNostrEvent({
+    skHex: buyerSk, signer,
+    event: {
+      kind: 38385, created_at: blockTs + 30, tags: [["t", "monerosouk-v1"]],
+      content: JSON.stringify({
+        contractDigestHex: dustDigest, contractSignatures: dustSigs,
+        contract: dustContract,
+        buyerNostrPub: buyerPub, sellerNostrPub: sellerPub,
+        principalAtomic: "99", settlementTxid: "a1".repeat(32), ratingStars: 5, testimonial: "dust"
+      })
+    }
+  });
+  const realContract = protocol.canonicalTradeContract({
+    ...dustContract, tradeId: "TRD-REAL-77", amountAtomic: "200000000000"
+  });
+  const realDigest = await protocol.tradeContractDigestHex(realContract);
+  const realSigs = { buyer: await signOf(buyerSk)(realDigest), seller: await signOf(sellerSk)(realDigest) };
+  const liedPrincipalEv = await transport.signNostrEvent({
+    skHex: buyerSk, signer,
+    event: {
+      kind: 38385, created_at: blockTs + 30, tags: [["t", "monerosouk-v1"]],
+      content: JSON.stringify({
+        contractDigestHex: realDigest, contractSignatures: realSigs,
+        contract: realContract,
+        buyerNostrPub: buyerPub, sellerNostrPub: sellerPub,
+        principalAtomic: "99", settlementTxid: "a2".repeat(32), ratingStars: 5
+      })
+    }
+  });
+  const noContractEv = await transport.signNostrEvent({
+    skHex: buyerSk, signer,
+    event: {
+      kind: 38385, created_at: blockTs + 30, tags: [["t", "monerosouk-v1"]],
+      content: JSON.stringify({
+        contractDigestHex: realDigest, contractSignatures: realSigs,
+        buyerNostrPub: buyerPub, sellerNostrPub: sellerPub,
+        principalAtomic: "200000000000", settlementTxid: "a3".repeat(32), ratingStars: 5
+      })
+    }
+  });
+  // Medium #6: missing blockTimestamp (0) must NOT fall back to backdated ev.created_at
+  const noBlockTsEv = await transport.signNostrEvent({
+    skHex: buyerSk, signer,
+    event: {
+      ...makerDesk.buildSignedTradeReceiptTemplate({
+        contractDigestHex: realDigest, contractSignatures: realSigs, contract: realContract,
+        buyerNostrPub: buyerPub, sellerNostrPub: sellerPub,
+        principalAtomic: "200000000000", settlementTxid: "a4".repeat(32), ratingStars: 5
+      }),
+      created_at: nowSec - 365 * 86400
+    }
+  });
+  const validEv = await transport.signNostrEvent({
+    skHex: buyerSk, signer,
+    event: {
+      ...makerDesk.buildSignedTradeReceiptTemplate({
+        contractDigestHex: realDigest, contractSignatures: realSigs, contract: realContract,
+        buyerNostrPub: buyerPub, sellerNostrPub: sellerPub,
+        principalAtomic: "200000000000", settlementTxid: "a5".repeat(32), ratingStars: 5
+      }),
+      created_at: blockTs + 45
+    }
+  });
+  const feeProofs = new Map([
+    ["a1".repeat(32), { feeAddress: addr, feeAmountAtomic: "1", confirmations: 15, blockTimestamp: blockTs, contractDigestHex: dustDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
+    ["a2".repeat(32), { feeAddress: addr, feeAmountAtomic: "1", confirmations: 15, blockTimestamp: blockTs, contractDigestHex: realDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
+    ["a3".repeat(32), { feeAddress: addr, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: blockTs, contractDigestHex: realDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
+    ["a4".repeat(32), { feeAddress: addr, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: 0, contractDigestHex: realDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
+    ["a5".repeat(32), { feeAddress: addr, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: blockTs, contractDigestHex: realDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]
+  ]);
+  const repCheck = await makerDesk.evaluateFeeAnchoredReputation({
+    pubkey: sellerPub,
+    receiptEvents: [dustEv, liedPrincipalEv, noContractEv, noBlockTsEv, validEv],
+    verifyEvent: verifyEv,
+    signer,
+    confirmedFeeProofs: feeProofs,
+    nowSec
+  });
+  assert.equal(repCheck.settledTrades, 1, "only the contract-bound, fee-floored, block-timestamped receipt counts");
+  assert.equal(repCheck.firstSeenAt, blockTs, "firstSeenAt uses chain blockTimestamp, not ev.created_at");
+
+  // 2) Medium #1: 40 unverified junk receipt events ahead of a valid candidate cannot exhaust maxTxLookups=4
+  const junkReceipts = Array.from({ length: 40 }, (_, i) => ({
+    id: `${String(i).padStart(2, "0")}${"b".repeat(62)}`,
+    pubkey: buyerPub,
+    sig: "00".repeat(64),
+    kind: 38385,
+    created_at: nowSec - 10,
+    tags: [["t", "monerosouk-v1"]],
+    content: JSON.stringify({
+      settlementTxid: `${String(i).padStart(2, "0")}${"c".repeat(62)}`,
+      feeTxKeyHex: "11".repeat(32),
+      txClaimProofHex: "22".repeat(96),
+      contractDigestHex: realDigest,
+      contractSignatures: realSigs,
+      contract: realContract,
+      buyerNostrPub: buyerPub,
+      sellerNostrPub: sellerPub,
+      principalAtomic: "200000000000"
+    })
+  }));
+  let queriedTxids = [];
+  const goodCandEv = await transport.signNostrEvent({
+    skHex: buyerSk, signer,
+    event: {
+      ...makerDesk.buildSignedTradeReceiptTemplate({
+        contractDigestHex: realDigest, contractSignatures: realSigs, contract: realContract,
+        buyerNostrPub: buyerPub, sellerNostrPub: sellerPub,
+        principalAtomic: "200000000000", settlementTxid: "d9".repeat(32),
+        feeTxKeyHex: "33".repeat(32), txClaimProofHex: "44".repeat(96)
+      }),
+      created_at: nowSec - 20
+    }
+  });
+  await makerDesk.verifyFeeProofsForReceipts({
+    receiptEvents: [...junkReceipts, goodCandEv],
+    lookupNodes: ["https://n1.example", "https://n2.example"],
+    maxTxLookups: 4,
+    verifyEvent: verifyEv,
+    signer,
+    nowSec,
+    fetchImpl: async (url, init) => {
+      const b = JSON.parse(init.body);
+      if (String(url).endsWith("/json_rpc")) return { ok: true, json: async () => ({ result: { status: "OK", nettype: "mainnet", height: 3300000 } }) };
+      queriedTxids = b.txs_hashes || [];
+      return { ok: true, json: async () => ({ status: "OK", txs: [] }) };
+    }
+  });
+  assert.deepEqual(queriedTxids, ["d9".repeat(32)], "unverified junk receipts consumed 0 lookup slots");
+
+  // 3) Low #15: One flooding relay sending 260 bogus events cannot abort offer collection from an honest relay
+  {
+    const origWs = globalThis.WebSocket;
+    const honestOrder = await transport.signNostrEvent({
+      skHex: sellerSk, signer,
+      event: {
+        ...transport.buildNip69OrderTemplate({
+          offerId: "ORD-HONEST-77", side: "MAKER_SELLS_XMR", currency: "EUR",
+          rails: ["SEPA"], amountMin: 50, amountMax: 200, arbiterPubHex: arbPub
+        }),
+        created_at: nowSec - 30
+      }
+    });
+    globalThis.WebSocket = class {
+      constructor(url) {
+        this.url = url;
+        queueMicrotask(() => this.onopen());
+      }
+      send(raw) {
+        const [type, subId] = JSON.parse(raw);
+        if (type !== "REQ") return;
+        if (this.url.includes("flood")) {
+          for (let i = 0; i < 260; i++) {
+            const fid = `${String(i).padStart(4, "0")}${"e".repeat(60)}`;
+            this.onmessage({ data: JSON.stringify(["EVENT", subId, { id: fid, kind: 38383, pubkey: spamPub, sig: "00".repeat(64), tags: [] }]) });
+          }
+        } else {
+          setTimeout(() => {
+            this.onmessage({ data: JSON.stringify(["EVENT", subId, honestOrder]) });
+            this.onmessage({ data: JSON.stringify(["EOSE", subId]) });
+          }, 10);
+        }
+      }
+      close() {}
+    };
+    try {
+      const got = await book.fetchOffersOnceLowData({
+        relays: ["wss://flood.relay.test", "wss://honest.relay.test"],
+        filter: {},
+        verifyEvent: verifyEv,
+        requireResponse: true
+      });
+      assert.equal(got.length, 1, "honest relay event survived 260-event flood from malicious relay");
+      assert.equal(got[0].id, honestOrder.id);
+    } finally {
+      globalThis.WebSocket = origWs;
+    }
+  }
+
+  // 4) Low #16: One sender spamming >24 inbox events/min cannot block another sender's valid proposal
+  {
+    let receivedFromBuyer = 0;
+    const watcher = new chatMod.MultiRoomTradeWatcher({
+      signer,
+      decryptInbox: async (peerPub) => (peerPub === buyerPub ? '{"ok":true}' : null),
+      onProposalEvent: async () => { receivedFromBuyer += 1; }
+    });
+    for (let i = 0; i < 30; i++) {
+      const spamEv = await transport.signNostrEvent({
+        skHex: spamSk, signer,
+        event: { kind: 1059, created_at: nowSec, tags: [["p", sellerPub]], content: "junk" }
+      });
+      await watcher._handleInboxEvent(spamEv);
+    }
+    const legitInboxEv = await transport.signNostrEvent({
+      skHex: buyerSk, signer,
+      event: { kind: 1059, created_at: nowSec, tags: [["p", sellerPub]], content: "valid" }
+    });
+    await watcher._handleInboxEvent(legitInboxEv);
+    assert.equal(receivedFromBuyer, 1, "single spammer hitting per-sender inbox cap did not block legitimate peer");
+  }
+
+  // 5) Low #19: Non-coalition peer spamming 70 TX_PREPROCESS attempts cannot fill received map or drop coalition rounds
+  {
+    const cer = new roomMod.TradeRoomCeremony({ tradeId: "TRD-COAL-77", role: 1, signer, transport: new roomMod.LocalRelayBus() });
+    cer._activeCoalition = [1, 2];
+    for (let i = 0; i < 70; i++) {
+      const att = String(i).padStart(16, "0");
+      cer._put("TX_PREPROCESS", 3, { bogus: true }, att);
+    }
+    assert.equal(cer.received.size, 0, "excluded role 3 rejected during [1,2] signing coalition");
+    for (let i = 0; i < 70; i++) {
+      const att = String(i).padStart(16, "0");
+      cer._put("TX_PREPROCESS", 2, { seq: i }, att);
+    }
+    const finalAtt = "abcdef0123456789";
+    cer._put("TX_SHARE", 2, { share: "ok" }, finalAtt);
+    assert.deepEqual(cer._rolePayload("TX_SHARE", 2, finalAtt), { share: "ok" }, "per-(round,role) cap prevented map exhaustion");
+  }
+
+  // 6) Low #14 & #21: Stale local activePubkeys cannot resurrect an arbiter revoked on relays & nested PGP packet parses cleanly
+  {
+    const ownerPub = book.BOOTSTRAP_OWNER_PUBKEY;
+    const arbKeep = "91".repeat(32);
+    const arbRevokedElsewhere = "92".repeat(32);
+    const arbNew = "93".repeat(32);
+    const fakeOwnerSigner = {
+      pubkey: ownerPub,
+      signEvent: async (tpl) => ({ ...tpl, id: "ab".repeat(32), pubkey: ownerPub, sig: "cd".repeat(64) })
+    };
+    const res = await portal.approveArbiterApplication({
+      applicantPubHex: arbNew,
+      ownerSigner: fakeOwnerSigner,
+      verifyEvent: async () => true,
+      relayClient: {
+        queryOnce: async () => [{
+          kind: 30008, pubkey: ownerPub, created_at: nowSec - 10,
+          tags: [["d", "monerosouk-v1:active-arbiters"], ["p", arbKeep]], content: ""
+        }],
+        publish: async () => ({ relaysSent: 1, relaysTotal: 1 })
+      },
+      activePubkeys: [arbKeep, arbRevokedElsewhere]
+    });
+    assert.equal(res.activePubkeys.includes(arbRevokedElsewhere), false, "revoked arbiter not resurrected from stale activePubkeys");
+    assert.deepEqual(res.activePubkeys.sort(), [arbKeep, arbNew].sort());
+
+    await assert.rejects(
+      () => portal.approveArbiterApplication({
+        applicantPubHex: arbNew,
+        ownerSigner: fakeOwnerSigner,
+        verifyEvent: async () => true,
+        minListCreatedAt: nowSec + 100,
+        relayClient: {
+          queryOnce: async () => [{
+            kind: 30008, pubkey: ownerPub, created_at: nowSec - 10,
+            tags: [["d", "monerosouk-v1:active-arbiters"], ["p", arbKeep]], content: ""
+          }],
+          publish: async () => ({ relaysSent: 1, relaysTotal: 1 })
+        }
+      }),
+      /STALE_ARBITER_LIST_SNAPSHOT/
+    );
+
+    const parsedApp = portal.parseApplicationPacket({
+      applicantPubkey: arbNew,
+      handle: "arb77",
+      pgp: {
+        publicKeyArmored: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nVersion: Test\n\nmQINBF...\n-----END PGP PUBLIC KEY BLOCK-----",
+        signedChallenge: `-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nmonerosouk-arbiter:${arbNew}\n-----BEGIN PGP SIGNATURE-----\niQIzBAEBCAAdFiEE...\n-----END PGP SIGNATURE-----`,
+        proofUrl: "https://example.org/pgp.txt",
+        challenge: { text: `monerosouk-arbiter:${arbNew}` }
+      }
+    });
+    assert.equal(parsedApp.pgpProofUrl, "https://example.org/pgp.txt");
+    assert.equal(parsedApp.pgpChallengeBound, true);
+    assert.throws(
+      () => portal.parseApplicationPacket({
+        applicantPubkey: arbNew,
+        handle: "arb77-bad",
+        pgp: {
+          publicKeyArmored: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQINBF...\n-----END PGP PUBLIC KEY BLOCK-----",
+          signedChallenge: "-----BEGIN PGP SIGNED MESSAGE-----\nwrong-pubkey\n-----BEGIN PGP SIGNATURE-----\n...\n-----END PGP SIGNATURE-----",
+          challenge: { text: `monerosouk-arbiter:${arbNew}` }
+        }
+      }),
+      /BAD_APPLICATION_PGP_CHALLENGE/
+    );
+  }
 });
 

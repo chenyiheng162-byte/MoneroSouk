@@ -1468,11 +1468,30 @@ export async function mountArbiterDesk({
       count: senderRec ? senderRec.count + 1 : 1,
       ts: senderRec ? senderRec.ts : nowPre
     });
+    let check;
+    try {
+      check = await verifyAnyTradeContract({ contract: msg.contract, signatures: msg.contractSignatures, signer: signerCall });
+    } catch (_) {
+      return;
+    }
+    const isKnownDeskParty = [...desk.trades.values()].some(
+      (t) => t.contract?.buyerNostrPub === check.contract.buyerNostrPub
+        || t.contract?.sellerNostrPub === check.contract.buyerNostrPub
+        || t.contract?.buyerNostrPub === check.contract.sellerNostrPub
+        || t.contract?.sellerNostrPub === check.contract.sellerNostrPub
+    );
+    const nowSlot = Date.now();
+    desk.freshInviteTimes = (desk.freshInviteTimes || []).filter((t) => nowSlot - t < 60000);
+    if (desk.activeDkgs >= 4 || desk.inflightInvites.has(tradeId)) return;
+    if (!isKnownDeskParty && ((desk.freshActiveDkgs || 0) >= 2 || desk.freshInviteTimes.length >= 4)) return;
+    if (!isKnownDeskParty) {
+      desk.freshActiveDkgs = (desk.freshActiveDkgs || 0) + 1;
+      desk.freshInviteTimes.push(nowSlot);
+    }
     desk.inflightInvites.add(tradeId);
     desk.activeDkgs += 1;
     let stored = false;
     try {
-      const check = await verifyAnyTradeContract({ contract: msg.contract, signatures: msg.contractSignatures, signer: signerCall });
       const contract = check.contract;
       if (contract.buyerNostrPub === contract.sellerNostrPub || contract.buyerRoomPubHex === contract.sellerRoomPubHex) {
         throw new Error("INVITE_SELF_TRADE_REJECTED");
@@ -1592,11 +1611,24 @@ export async function mountArbiterDesk({
     } finally {
       desk.inflightInvites.delete(tradeId);
       desk.activeDkgs = Math.max(0, desk.activeDkgs - 1);
+      if (!isKnownDeskParty) desk.freshActiveDkgs = Math.max(0, (desk.freshActiveDkgs || 1) - 1);
     }
   }
 
   async function onEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    const senderLow = String(ev.pubkey || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(senderLow)) return false;
+    const nowEv = Date.now();
+    desk.evGlobalWin = (desk.evGlobalWin || []).filter((t) => nowEv - t < 60000);
+    if (desk.evGlobalWin.length >= 48) return false;
+    const sMap = (desk.evSenderWin ??= new Map());
+    for (const [k, r] of sMap.entries()) { if (nowEv - r.ts >= 60000) sMap.delete(k); }
+    const sCur = sMap.get(senderLow);
+    if (sCur && sCur.count >= 12) return false;
+    if (!sCur && sMap.size >= 512) sMap.delete(sMap.keys().next().value);
+    sMap.set(senderLow, { count: sCur ? sCur.count + 1 : 1, ts: sCur ? sCur.ts : nowEv });
+    desk.evGlobalWin.push(nowEv);
     try {
       if (!(await checkEvent(ev))) return false;
       const plain = await authSigner.nip44Decrypt(ev.pubkey, ev.content);

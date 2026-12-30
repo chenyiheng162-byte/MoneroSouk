@@ -4,7 +4,9 @@ import {
   MIN_DEPOSIT_BPS,
   MAX_DEPOSIT_BPS,
   MAX_PROTOCOL_TRADE_XMR,
-  normalizeCustomRailName
+  normalizeCustomRailName,
+  canonicalAnyTradeContract,
+  anyTradeContractDigestHex
 } from "./protocol.mjs";
 import { formatAnonNym } from "./identity.mjs";
 import { buildNip69OrderTemplate } from "./nostr_transport.mjs";
@@ -495,7 +497,8 @@ export function buildSignedTradeReceiptTemplate({
     principalAtomic: principal.toString(),
     settlementTxid: txid,
     disputed: Boolean(disputed),
-    ...(disputed && arbiterRuling ? { arbiterRuling, ...(contract ? { contract } : {}) } : {}),
+    ...(contract && typeof contract === "object" ? { contract } : {}),
+    ...(disputed && arbiterRuling ? { arbiterRuling } : {}),
     ratingStars: stars,
     testimonial: cleanNote,
     makerReplySec: replySec
@@ -552,6 +555,8 @@ export async function findFeeTxKeyHex({
   return fallback;
 }
 
+export const MIN_SETTLED_PRINCIPAL_ATOMIC = 1_000_000_000n;
+export const MIN_SETTLED_FEE_ATOMIC = 10_000_000n;
 const MIN_RECEIPT_EPOCH_SEC = 1_700_000_000;
 const MAX_RECEIPT_FUTURE_SKEW_SEC = 300;
 const MAX_RECEIPT_PREBLOCK_SKEW_SEC = 600;
@@ -573,6 +578,9 @@ export async function verifyFeeProofsForReceipts({
   }
   const cache = proofCache instanceof Map ? proofCache : new Map();
   const candidatesByTxid = new Map();
+  const authorVerifyAttempts = new Map();
+  const authorAdmittedTxids = new Map();
+  const maxPerAuthor = Math.max(1, Math.floor(maxTxLookups / 4));
 
   for (const ev of receiptEvents || []) {
     if (!ev || ev.kind !== KIND_TRADE_RECEIPT) continue;
@@ -584,10 +592,10 @@ export async function verifyFeeProofsForReceipts({
     try { body = JSON.parse(ev.content || "{}"); } catch { continue; }
     const txid = String(body.settlementTxid || "").toLowerCase();
     const feeKey = String(body.feeTxKeyHex || "").toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(txid) || !/^[0-9a-f]{64}$/.test(feeKey)) continue;
+    const claimProof = String(body.txClaimProofHex || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(txid) || !/^[0-9a-f]{64}$/.test(feeKey) || !/^[0-9a-f]{192}$/.test(claimProof)) continue;
     const cached = cache.get(txid);
-    if (cached && Number(cached.confirmations || 0) >= minConfirmations) continue;
-    if (!candidatesByTxid.has(txid) && candidatesByTxid.size >= maxTxLookups) continue;
+    if (cached && Number(cached.confirmations || 0) >= minConfirmations && Number(cached.blockTimestamp || 0) > 0) continue;
 
     const buyerPub = String(body.buyerNostrPub || "").toLowerCase();
     const sellerPub = String(body.sellerNostrPub || "").toLowerCase();
@@ -602,25 +610,43 @@ export async function verifyFeeProofsForReceipts({
     if (!/^[0-9a-f]{64}$/.test(digestHex) || !/^[0-9a-f]{128}$/.test(buyerSig) || !/^[0-9a-f]{128}$/.test(sellerSig)) {
       continue;
     }
+    if (!body.contract || typeof body.contract !== "object") continue;
+    let canonContract;
     let principal;
-    try { principal = BigInt(body.principalAtomic || "0"); } catch { continue; }
-    if (principal <= 0n) continue;
+    try {
+      canonContract = canonicalAnyTradeContract(body.contract);
+      if (canonContract.buyerNostrPub !== buyerPub || canonContract.sellerNostrPub !== sellerPub) continue;
+      if ((await anyTradeContractDigestHex(canonContract)) !== digestHex) continue;
+      principal = BigInt(canonContract.amountAtomic);
+      if (BigInt(body.principalAtomic || "0") !== principal) continue;
+    } catch {
+      continue;
+    }
+    if (principal < MIN_SETTLED_PRINCIPAL_ATOMIC) continue;
+
+    if (!candidatesByTxid.has(txid) && (authorAdmittedTxids.get(authorPub)?.size || 0) >= maxPerAuthor) continue;
+    const prevAttempts = authorVerifyAttempts.get(authorPub) || 0;
+    if (prevAttempts >= 32) continue;
 
     if (!(await verifyEvent(ev))) continue;
+    authorVerifyAttempts.set(authorPub, prevAttempts + 1);
     const bOk = await signer("BIP340_VERIFY", { pubHex: buyerPub, msgHex: digestHex, sigHex: buyerSig });
     if (!bOk || !bOk.valid) continue;
     const sOk = await signer("BIP340_VERIFY", { pubHex: sellerPub, msgHex: digestHex, sigHex: sellerSig });
     if (!sOk || !sOk.valid) continue;
 
-    const claimProof = String(body.txClaimProofHex || "").toLowerCase();
-    if (!/^[0-9a-f]{192}$/.test(claimProof)) continue;
     let mapByDigest = candidatesByTxid.get(txid);
     if (!mapByDigest) {
+      if (candidatesByTxid.size >= maxTxLookups) continue;
+      const authorSet = authorAdmittedTxids.get(authorPub) || new Set();
+      if (authorSet.size >= maxPerAuthor) continue;
+      authorSet.add(txid);
+      authorAdmittedTxids.set(authorPub, authorSet);
       mapByDigest = new Map();
       candidatesByTxid.set(txid, mapByDigest);
     }
-    if (!mapByDigest.has(digestHex) && mapByDigest.size < 8) {
-      mapByDigest.set(digestHex, { feeKey, claimProof, digestHex, buyerPub, sellerPub });
+    if (!mapByDigest.has(digestHex) && mapByDigest.size < 4) {
+      mapByDigest.set(digestHex, { feeKey, claimProof, digestHex, buyerPub, sellerPub, principal });
     }
   }
 
@@ -676,6 +702,7 @@ export async function verifyFeeProofsForReceipts({
       continue;
     }
     const blockTimestamp = timestamps.length ? Math.max(...timestamps) : 0;
+    if (!(blockTimestamp > 0)) continue;
 
     const onChainPubkeys = extractTxPubkeysFromRawTxHex(txHex);
     if (!onChainPubkeys.length) continue;
@@ -699,7 +726,8 @@ export async function verifyFeeProofsForReceipts({
         });
         if (!verified || String(verified.txidHex || "").toLowerCase() !== wantTxid) continue;
         const feeAmt = BigInt(verified.feeAmountAtomic || "0");
-        if (feeAmt <= 0n) continue;
+        const reqFee = (cand.principal * PROTOCOL_FEE_BPS) / 10_000n;
+        if (feeAmt < MIN_SETTLED_FEE_ATOMIC || feeAmt < reqFee) continue;
         if (cache.size >= 512) {
           const oldest = cache.keys().next().value;
           if (oldest !== undefined) cache.delete(oldest);
@@ -787,13 +815,25 @@ export async function evaluateFeeAnchoredReputation({
     const proof = confirmedFeeProofs instanceof Map ? confirmedFeeProofs.get(txid) : confirmedFeeProofs[txid];
     if (!proof || proof.feeAddress !== MAINNET_FEE_ADDRESS || Number(proof.confirmations || 0) < 10) continue;
     const blockTs = Number(proof.blockTimestamp || 0);
-    if (blockTs > 0 && evTs < blockTs - MAX_RECEIPT_PREBLOCK_SKEW_SEC) {
+    if (!(blockTs > 0) || evTs < blockTs - MAX_RECEIPT_PREBLOCK_SKEW_SEC) {
       continue;
     }
+    if (!body.contract || typeof body.contract !== "object") continue;
+    let canonSignedContract;
     let principal;
-    try { principal = BigInt(body.principalAtomic || "0"); } catch { continue; }
+    try {
+      canonSignedContract = canonicalAnyTradeContract(body.contract);
+      if (canonSignedContract.buyerNostrPub !== buyerPub || canonSignedContract.sellerNostrPub !== sellerPub) continue;
+      if ((await anyTradeContractDigestHex(canonSignedContract)) !== digestHex) continue;
+      principal = BigInt(canonSignedContract.amountAtomic);
+      if (BigInt(body.principalAtomic || "0") !== principal) continue;
+    } catch {
+      continue;
+    }
     const minFee = (principal * PROTOCOL_FEE_BPS) / 10_000n;
-    if (principal <= 0n || BigInt(proof.feeAmountAtomic || "0") < minFee) continue;
+    if (principal < MIN_SETTLED_PRINCIPAL_ATOMIC || minFee < MIN_SETTLED_FEE_ATOMIC || BigInt(proof.feeAmountAtomic || "0") < minFee) {
+      continue;
+    }
 
     const bOk = await signer("BIP340_VERIFY", { pubHex: buyerPub, msgHex: digestHex, sigHex: buyerSig });
     if (!bOk || !bOk.valid) continue;
@@ -881,8 +921,8 @@ export async function evaluateFeeAnchoredReputation({
         disputedAuthors,
         rulingAttested,
         disputed: rulingAttested,
-        createdAt: evTs,
-        settledAt: blockTs > 0 ? blockTs : evTs,
+        createdAt: blockTs,
+        settledAt: blockTs,
         currency,
         turnSec,
         usedOnion,
@@ -921,7 +961,7 @@ export async function evaluateFeeAnchoredReputation({
           referrerPub: target,
           refereePub: authorPub,
           settlementTxid: txid,
-          settledAt: blockTs > 0 ? blockTs : evTs
+          settledAt: blockTs
         });
       }
     }

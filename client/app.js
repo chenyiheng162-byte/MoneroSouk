@@ -3227,7 +3227,7 @@ async function executeEscrowSettlement(mode = null) {
             usedOnion,
             disputed: Boolean(activeTrade.disputed),
             arbiterRuling: activeTrade.disputed ? (activeTrade.arbiterRuling || null) : null,
-            contract: activeTrade.disputed ? (activeTrade.contract || null) : null,
+            contract: activeTrade.contract || null,
             signedBuyerAccountCommitmentHex: activeTrade.ceremony?.roleIndex === ROLE_INDEX.SELLER
               ? bucketAccountHash(activeTrade.peerBucketPayload)
               : null,
@@ -3373,6 +3373,8 @@ async function submitReview(tradeId, draft) {
       principalAtomic: rec.escrowSummary.principalAtomic,
       settlementTxid: rec.ceremony.txidHex,
       feeTxKeyHex: rec.ceremony?.feeTxKeyHex || rec.feeTxKeyHex || null,
+      txClaimProofHex: rec.txClaimProofHex || null,
+      contract: rec.contract || null,
       currency: rec.code || null,
       makerSide: rec.side || null,
       turnSec: rec.settledTurnSec || null,

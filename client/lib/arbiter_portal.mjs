@@ -158,13 +158,33 @@ export function parseApplicationPacket(input) {
   if (!/^[0-9a-f]{64}$/.test(applicantPubkey)) throw new Error("BAD_APPLICANT_PUBKEY");
   const handle = cleanString(data.handle || data.displayHandle, 80);
   if (!handle) throw new Error("APPLICATION_HANDLE_REQUIRED");
+  const pgpObj = data.pgp && typeof data.pgp === "object" ? data.pgp : null;
+  const pgpKey = cleanString(pgpObj?.publicKeyArmored || data.pgpPublicKeyArmored, 16384);
+  const pgpSig = cleanString(pgpObj?.signedChallenge || data.pgpSignedChallenge, 16384);
+  const pgpChallenge = cleanString(pgpObj?.challenge?.text, 1024);
+  const pgpProofUrl = cleanString(data.pgpProofUrl || pgpObj?.proofUrl, 240);
+  const hasArmoredKey = pgpKey.includes("-----BEGIN PGP PUBLIC KEY BLOCK-----") && pgpKey.includes("-----END PGP PUBLIC KEY BLOCK-----");
+  const hasSignedMsg = pgpSig.includes("-----BEGIN PGP SIGNED MESSAGE-----") && pgpSig.includes("-----BEGIN PGP SIGNATURE-----");
+  const pgpChallengeBound = Boolean(
+    hasArmoredKey
+    && hasSignedMsg
+    && pgpSig.toLowerCase().includes(applicantPubkey)
+    && (!pgpChallenge || pgpSig.includes(pgpChallenge))
+  );
+  if ((pgpChallenge || pgpSig.includes("-----BEGIN PGP")) && !pgpChallengeBound) {
+    throw new Error("BAD_APPLICATION_PGP_CHALLENGE");
+  }
+  const pgpFingerprint = cleanString(data.pgpFingerprint, 80) || (pgpChallengeBound ? "challenge-bound-pgp-key" : "");
   return {
     ...data,
     format: String(data.format || APPLICATION_FORMAT),
     handle,
     applicantPubkey,
     npub: cleanString(data.npub, 120),
-    arbiterPubkey: applicantPubkey
+    arbiterPubkey: applicantPubkey,
+    pgpFingerprint,
+    pgpProofUrl,
+    pgpChallengeBound
   };
 }
 
@@ -200,7 +220,7 @@ async function fetchLatestOwnerArbiterList(relayClient, verifyEvent = null) {
     if (parsed) valid.push(parsed);
   }
   valid.sort((a, b) => b.createdAt - a.createdAt);
-  return { found: valid.length > 0, arbiters: valid[0]?.arbiters || [] };
+  return { found: valid.length > 0, arbiters: valid[0]?.arbiters || [], createdAt: Number(valid[0]?.createdAt || 0) };
 }
 
 export async function approveArbiterApplication({
@@ -210,6 +230,7 @@ export async function approveArbiterApplication({
   relayClient,
   activePubkeys = [],
   verifyEvent = null,
+  minListCreatedAt = 0,
   allowEmptyBootstrap = false
 }) {
   if (!ownerSigner || String(ownerSigner.pubkey || "").toLowerCase() !== OWNER_PUBKEY) {
@@ -218,11 +239,14 @@ export async function approveArbiterApplication({
   const applicant = String(applicantPubHex || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(applicant)) throw new Error("BAD_APPLICANT_PUBKEY");
   const snap = await fetchLatestOwnerArbiterList(relayClient, verifyEvent);
+  if (snap && snap.found && Number(minListCreatedAt || 0) > 0 && snap.createdAt < Number(minListCreatedAt)) {
+    throw new Error("STALE_ARBITER_LIST_SNAPSHOT");
+  }
   if (snap && !snap.found && !activePubkeys.length && !allowEmptyBootstrap) {
     throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
   }
-  const mergedBase = [...(snap ? snap.arbiters : []), ...activePubkeys];
-  const next = uniquePubkeys([...mergedBase, applicant]);
+  const authBase = snap && snap.found ? snap.arbiters : activePubkeys;
+  const next = uniquePubkeys([...authBase, applicant]);
   const award = await signAndPublish(ownerSigner, relayClient, buildArbiterVouchAwardTemplate({ applicantPubHex: applicant, profileEventId }));
   const list = await signAndPublish(ownerSigner, relayClient, buildActiveArbiterListTemplate({ pubkeys: next }));
   return { awardEvent: award.event, listEvent: list.event, activePubkeys: next, relaysSent: Math.min(award.relaysSent, list.relaysSent) };
@@ -233,16 +257,20 @@ export async function revokeArbiter({
   ownerSigner,
   relayClient,
   activePubkeys = [],
-  verifyEvent = null
+  verifyEvent = null,
+  minListCreatedAt = 0
 }) {
   if (!ownerSigner || String(ownerSigner.pubkey || "").toLowerCase() !== OWNER_PUBKEY) {
     throw new Error("NOT_BOOTSTRAP_OWNER");
   }
   const applicant = String(applicantPubHex || "").toLowerCase();
   const snap = await fetchLatestOwnerArbiterList(relayClient, verifyEvent);
-  const mergedBase = uniquePubkeys([...(snap ? snap.arbiters : []), ...activePubkeys]);
-  if ((snap && !snap.found && !activePubkeys.length) || !mergedBase.length) throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
-  const next = mergedBase.filter((p) => p !== applicant);
+  if (snap && snap.found && Number(minListCreatedAt || 0) > 0 && snap.createdAt < Number(minListCreatedAt)) {
+    throw new Error("STALE_ARBITER_LIST_SNAPSHOT");
+  }
+  const authBase = uniquePubkeys(snap && snap.found ? snap.arbiters : activePubkeys);
+  if ((snap && !snap.found && !activePubkeys.length) || !authBase.length) throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
+  const next = authBase.filter((p) => p !== applicant);
   const list = await signAndPublish(ownerSigner, relayClient, buildActiveArbiterListTemplate({ pubkeys: next }));
   return { listEvent: list.event, activePubkeys: next, relaysSent: list.relaysSent };
 }
@@ -456,6 +484,7 @@ async function loadOwnerData(ctx) {
     }
     const parsedLists = verifiedLists.map(parseActiveArbiterList).filter(Boolean).sort((a, b) => b.createdAt - a.createdAt);
     portalState.activePubkeys = parsedLists[0]?.arbiters || [];
+    portalState.lastListCreatedAt = Math.max(Number(portalState.lastListCreatedAt || 0), Number(parsedLists[0]?.createdAt || 0));
     const incoming = [];
     for (const ev of apps) {
       try {
@@ -490,7 +519,7 @@ function ownerPanel(ctx) {
       el("strong", {}, packet.handle),
       el("div", { class: "sub mono", dir: "ltr", text: packet.applicantPubkey }),
       el("div", { class: "sub", text: packet.npub || packet.contact?.matrix || "" }),
-      el("div", { class: "sub", text: `PGP: ${packet.pgpFingerprint ? String(packet.pgpFingerprint).slice(0, 24) : "not provided"} · proof: ${packet.pgpProofUrl || "none"}` }),
+      el("div", { class: "sub", text: `PGP: ${packet.pgpChallengeBound ? "challenge-bound" : (packet.pgpFingerprint ? String(packet.pgpFingerprint).slice(0, 24) : "not provided")} · proof: ${packet.pgpProofUrl || "none"}` }),
       approved
         ? el("span", { class: "badge", text: tr("arbiter_approved", "Approved") })
         : el("button", {
@@ -506,9 +535,11 @@ function ownerPanel(ctx) {
                   ownerSigner: portalState.signer,
                   relayClient: rc,
                   activePubkeys: portalState.activePubkeys,
+                  minListCreatedAt: portalState.lastListCreatedAt || 0,
                   verifyEvent: ctx.verifyEvent
                 });
                 portalState.activePubkeys = res.activePubkeys;
+                portalState.lastListCreatedAt = Math.max(Number(portalState.lastListCreatedAt || 0), Number(res.listEvent?.created_at || 0));
                 setNotice(`Approved ${packet.handle}: ${res.awardEvent.id.slice(0, 12)}... / list ${res.listEvent.id.slice(0, 12)}...`);
                 if (typeof ctx.onPublished === "function") void ctx.onPublished();
               } finally { rc.close(); }
@@ -527,6 +558,7 @@ function ownerPanel(ctx) {
                 ownerSigner: portalState.signer,
                 relayClient: rc,
                 activePubkeys: portalState.activePubkeys,
+                minListCreatedAt: portalState.lastListCreatedAt || 0,
                 verifyEvent: ctx.verifyEvent
               });
               portalState.activePubkeys = res.activePubkeys;
