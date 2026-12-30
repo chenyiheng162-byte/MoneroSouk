@@ -405,7 +405,7 @@ export function buildSignedTradeReceiptTemplate({
   contractSignatures,
   buyerNostrPub,
   sellerNostrPub,
-  principalAtomic,
+  principalAtomic = null,
   settlementTxid,
   feeTxKeyHex = null,
   txClaimProofHex = null,
@@ -438,8 +438,10 @@ export function buildSignedTradeReceiptTemplate({
     throw new Error("RECEIPT_DUAL_SIGNATURES_REQUIRED");
   }
   if (!/^[0-9a-f]{64}$/.test(txid)) throw new Error("RECEIPT_BAD_SETTLEMENT_TXID");
-  const principal = BigInt(principalAtomic || "0");
-  if (principal <= 0n) throw new Error("RECEIPT_BAD_PRINCIPAL");
+  if (principalAtomic != null && String(principalAtomic).trim() !== "") {
+    const principal = BigInt(principalAtomic);
+    if (principal <= 0n) throw new Error("RECEIPT_BAD_PRINCIPAL");
+  }
 
   let cleanFeeKey = null;
   if (feeTxKeyHex != null && String(feeTxKeyHex).trim() !== "") {
@@ -490,15 +492,14 @@ export function buildSignedTradeReceiptTemplate({
   if (cleanRef) tags.push(["p", cleanRef]);
 
   const payload = {
+    receiptVersion: 2,
     contractDigestHex: digest,
     contractSignatures: { buyer: buyerSig, seller: sellerSig },
     buyerNostrPub: buyerPub,
     sellerNostrPub: sellerPub,
-    principalAtomic: principal.toString(),
     settlementTxid: txid,
     disputed: Boolean(disputed),
-    ...(contract && typeof contract === "object" ? { contract } : {}),
-    ...(disputed && arbiterRuling ? { arbiterRuling } : {}),
+    ...(disputed && arbiterRuling ? { arbiterRuling, ...(contract && typeof contract === "object" ? { contract } : {}) } : {}),
     ratingStars: stars,
     testimonial: cleanNote,
     makerReplySec: replySec
@@ -563,6 +564,7 @@ const MAX_RECEIPT_PREBLOCK_SKEW_SEC = 600;
 
 export async function verifyFeeProofsForReceipts({
   receiptEvents = [],
+  targetPubkeys = [],
   lookupNodes = [],
   proofCache = new Map(),
   verifyEvent = null,
@@ -577,10 +579,13 @@ export async function verifyFeeProofsForReceipts({
     throw new Error("REP_VERIFIERS_REQUIRED");
   }
   const cache = proofCache instanceof Map ? proofCache : new Map();
-  const candidatesByTxid = new Map();
+  const targetSet = new Set(
+    (Array.isArray(targetPubkeys) ? targetPubkeys : [])
+      .map((p) => String(p || "").toLowerCase())
+      .filter((p) => /^[0-9a-f]{64}$/.test(p))
+  );
   const authorVerifyAttempts = new Map();
-  const authorAdmittedTxids = new Map();
-  const maxPerAuthor = Math.max(1, Math.floor(maxTxLookups / 4));
+  const pairQueues = new Map();
 
   for (const ev of receiptEvents || []) {
     if (!ev || ev.kind !== KIND_TRADE_RECEIPT) continue;
@@ -600,8 +605,12 @@ export async function verifyFeeProofsForReceipts({
     const buyerPub = String(body.buyerNostrPub || "").toLowerCase();
     const sellerPub = String(body.sellerNostrPub || "").toLowerCase();
     const authorPub = String(ev.pubkey || "").toLowerCase();
+    const refPub = typeof body.referrerPub === "string" ? body.referrerPub.trim().toLowerCase() : "";
     if (!/^[0-9a-f]{64}$/.test(buyerPub) || !/^[0-9a-f]{64}$/.test(sellerPub) || buyerPub === sellerPub) continue;
     if (authorPub !== buyerPub && authorPub !== sellerPub) continue;
+    if (targetSet.size > 0 && !targetSet.has(buyerPub) && !targetSet.has(sellerPub) && !targetSet.has(refPub)) {
+      continue;
+    }
 
     const digestHex = String(body.contractDigestHex || "").toLowerCase();
     const sigs = body.contractSignatures || {};
@@ -610,43 +619,63 @@ export async function verifyFeeProofsForReceipts({
     if (!/^[0-9a-f]{64}$/.test(digestHex) || !/^[0-9a-f]{128}$/.test(buyerSig) || !/^[0-9a-f]{128}$/.test(sellerSig)) {
       continue;
     }
-    if (!body.contract || typeof body.contract !== "object") continue;
-    let canonContract;
-    let principal;
-    try {
-      canonContract = canonicalAnyTradeContract(body.contract);
-      if (canonContract.buyerNostrPub !== buyerPub || canonContract.sellerNostrPub !== sellerPub) continue;
-      if ((await anyTradeContractDigestHex(canonContract)) !== digestHex) continue;
-      principal = BigInt(canonContract.amountAtomic);
-      if (BigInt(body.principalAtomic || "0") !== principal) continue;
-    } catch {
-      continue;
+
+    const rVer = Number(body.receiptVersion || 1);
+    let minRequiredFee = MIN_SETTLED_FEE_ATOMIC;
+    if (rVer >= 2) {
+      if (body.principalAtomic != null) continue;
+      if (body.contract && !(body.disputed === true && body.arbiterRuling)) continue;
+    } else {
+      if (!/^\d{1,20}$/.test(String(body.principalAtomic || ""))) continue;
+      const legacyPrincipal = BigInt(body.principalAtomic);
+      if (legacyPrincipal < MIN_SETTLED_PRINCIPAL_ATOMIC) continue;
+      const calcFee = (legacyPrincipal * PROTOCOL_FEE_BPS) / 10_000n;
+      if (calcFee < MIN_SETTLED_FEE_ATOMIC) continue;
+      minRequiredFee = calcFee;
     }
-    if (principal < MIN_SETTLED_PRINCIPAL_ATOMIC) continue;
 
-    if (!candidatesByTxid.has(txid) && (authorAdmittedTxids.get(authorPub)?.size || 0) >= maxPerAuthor) continue;
     const prevAttempts = authorVerifyAttempts.get(authorPub) || 0;
-    if (prevAttempts >= 32) continue;
-
+    if (prevAttempts >= 64) continue;
     if (!(await verifyEvent(ev))) continue;
     authorVerifyAttempts.set(authorPub, prevAttempts + 1);
+
     const bOk = await signer("BIP340_VERIFY", { pubHex: buyerPub, msgHex: digestHex, sigHex: buyerSig });
     if (!bOk || !bOk.valid) continue;
     const sOk = await signer("BIP340_VERIFY", { pubHex: sellerPub, msgHex: digestHex, sigHex: sellerSig });
     if (!sOk || !sOk.valid) continue;
 
-    let mapByDigest = candidatesByTxid.get(txid);
-    if (!mapByDigest) {
-      if (candidatesByTxid.size >= maxTxLookups) continue;
-      const authorSet = authorAdmittedTxids.get(authorPub) || new Set();
-      if (authorSet.size >= maxPerAuthor) continue;
-      authorSet.add(txid);
-      authorAdmittedTxids.set(authorPub, authorSet);
-      mapByDigest = new Map();
-      candidatesByTxid.set(txid, mapByDigest);
+    const pairKey = buyerPub < sellerPub ? `${buyerPub}:${sellerPub}` : `${sellerPub}:${buyerPub}`;
+    let q = pairQueues.get(pairKey);
+    if (!q) {
+      if (pairQueues.size >= 256) continue;
+      q = [];
+      pairQueues.set(pairKey, q);
     }
-    if (!mapByDigest.has(digestHex) && mapByDigest.size < 4) {
-      mapByDigest.set(digestHex, { feeKey, claimProof, digestHex, buyerPub, sellerPub, principal });
+    if (q.length < maxTxLookups) {
+      q.push({ txid, feeKey, claimProof, digestHex, buyerPub, sellerPub, minRequiredFee });
+    }
+  }
+
+  const candidatesByTxid = new Map();
+  let progressed = true;
+  while (candidatesByTxid.size < maxTxLookups && progressed) {
+    progressed = false;
+    for (const q of pairQueues.values()) {
+      while (q.length > 0) {
+        const item = q.shift();
+        let mapByDigest = candidatesByTxid.get(item.txid);
+        if (!mapByDigest) {
+          if (candidatesByTxid.size >= maxTxLookups) break;
+          mapByDigest = new Map();
+          candidatesByTxid.set(item.txid, mapByDigest);
+        }
+        if (!mapByDigest.has(item.digestHex) && mapByDigest.size < 4) {
+          mapByDigest.set(item.digestHex, item);
+          progressed = true;
+          break;
+        }
+      }
+      if (candidatesByTxid.size >= maxTxLookups) break;
     }
   }
 
@@ -726,7 +755,7 @@ export async function verifyFeeProofsForReceipts({
         });
         if (!verified || String(verified.txidHex || "").toLowerCase() !== wantTxid) continue;
         const feeAmt = BigInt(verified.feeAmountAtomic || "0");
-        const reqFee = (cand.principal * PROTOCOL_FEE_BPS) / 10_000n;
+        const reqFee = cand.minRequiredFee || MIN_SETTLED_FEE_ATOMIC;
         if (feeAmt < MIN_SETTLED_FEE_ATOMIC || feeAmt < reqFee) continue;
         if (cache.size >= 512) {
           const oldest = cache.keys().next().value;
@@ -818,21 +847,23 @@ export async function evaluateFeeAnchoredReputation({
     if (!(blockTs > 0) || evTs < blockTs - MAX_RECEIPT_PREBLOCK_SKEW_SEC) {
       continue;
     }
-    if (!body.contract || typeof body.contract !== "object") continue;
-    let canonSignedContract;
+    const feePaid = BigInt(proof.feeAmountAtomic || "0");
+    if (feePaid < MIN_SETTLED_FEE_ATOMIC) continue;
+    const chainAnchoredPrincipal = (feePaid * 10_000n) / PROTOCOL_FEE_BPS;
+    const rVer = Number(body.receiptVersion || 1);
     let principal;
-    try {
-      canonSignedContract = canonicalAnyTradeContract(body.contract);
-      if (canonSignedContract.buyerNostrPub !== buyerPub || canonSignedContract.sellerNostrPub !== sellerPub) continue;
-      if ((await anyTradeContractDigestHex(canonSignedContract)) !== digestHex) continue;
-      principal = BigInt(canonSignedContract.amountAtomic);
-      if (BigInt(body.principalAtomic || "0") !== principal) continue;
-    } catch {
-      continue;
-    }
-    const minFee = (principal * PROTOCOL_FEE_BPS) / 10_000n;
-    if (principal < MIN_SETTLED_PRINCIPAL_ATOMIC || minFee < MIN_SETTLED_FEE_ATOMIC || BigInt(proof.feeAmountAtomic || "0") < minFee) {
-      continue;
+    if (rVer >= 2) {
+      if (body.principalAtomic != null) continue;
+      if (body.contract && !(body.disputed === true && body.arbiterRuling)) continue;
+      principal = chainAnchoredPrincipal;
+    } else {
+      if (!/^\d{1,20}$/.test(String(body.principalAtomic || ""))) continue;
+      const legacyPrincipal = BigInt(body.principalAtomic);
+      const minFee = (legacyPrincipal * PROTOCOL_FEE_BPS) / 10_000n;
+      if (legacyPrincipal < MIN_SETTLED_PRINCIPAL_ATOMIC || minFee < MIN_SETTLED_FEE_ATOMIC || feePaid < minFee) {
+        continue;
+      }
+      principal = legacyPrincipal <= chainAnchoredPrincipal ? legacyPrincipal : chainAnchoredPrincipal;
     }
 
     const bOk = await signer("BIP340_VERIFY", { pubHex: buyerPub, msgHex: digestHex, sigHex: buyerSig });
@@ -1090,6 +1121,7 @@ export async function refreshVerifiedReputationMap({
 } = {}) {
   const confirmedFeeProofs = await verifyFeeProofsForReceipts({
     receiptEvents,
+    targetPubkeys: pubkeys,
     lookupNodes,
     proofCache,
     verifyEvent,

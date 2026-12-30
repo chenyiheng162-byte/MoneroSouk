@@ -1474,20 +1474,16 @@ export async function mountArbiterDesk({
     } catch (_) {
       return;
     }
-    const isKnownDeskParty = [...desk.trades.values()].some(
-      (t) => t.contract?.buyerNostrPub === check.contract.buyerNostrPub
-        || t.contract?.sellerNostrPub === check.contract.buyerNostrPub
-        || t.contract?.buyerNostrPub === check.contract.sellerNostrPub
-        || t.contract?.sellerNostrPub === check.contract.sellerNostrPub
-    );
+    const partyBusy = (desk.partyActiveDkgs ??= new Map());
+    if ((partyBusy.get(check.contract.buyerNostrPub) || 0) >= 1 || (partyBusy.get(check.contract.sellerNostrPub) || 0) >= 1) {
+      return;
+    }
     const nowSlot = Date.now();
     desk.freshInviteTimes = (desk.freshInviteTimes || []).filter((t) => nowSlot - t < 60000);
-    if (desk.activeDkgs >= 4 || desk.inflightInvites.has(tradeId)) return;
-    if (!isKnownDeskParty && ((desk.freshActiveDkgs || 0) >= 2 || desk.freshInviteTimes.length >= 4)) return;
-    if (!isKnownDeskParty) {
-      desk.freshActiveDkgs = (desk.freshActiveDkgs || 0) + 1;
-      desk.freshInviteTimes.push(nowSlot);
-    }
+    if (desk.activeDkgs >= 2 || desk.freshInviteTimes.length >= 4 || desk.inflightInvites.has(tradeId)) return;
+    desk.freshInviteTimes.push(nowSlot);
+    partyBusy.set(check.contract.buyerNostrPub, (partyBusy.get(check.contract.buyerNostrPub) || 0) + 1);
+    partyBusy.set(check.contract.sellerNostrPub, (partyBusy.get(check.contract.sellerNostrPub) || 0) + 1);
     desk.inflightInvites.add(tradeId);
     desk.activeDkgs += 1;
     let stored = false;
@@ -1611,24 +1607,30 @@ export async function mountArbiterDesk({
     } finally {
       desk.inflightInvites.delete(tradeId);
       desk.activeDkgs = Math.max(0, desk.activeDkgs - 1);
-      if (!isKnownDeskParty) desk.freshActiveDkgs = Math.max(0, (desk.freshActiveDkgs || 1) - 1);
+      for (const pk of [check.contract.buyerNostrPub, check.contract.sellerNostrPub]) {
+        const rem = (partyBusy.get(pk) || 1) - 1;
+        if (rem <= 0) partyBusy.delete(pk); else partyBusy.set(pk, rem);
+      }
     }
+  }
+
+  function admitDeskAuthedSender(innerPub, cap = 16) {
+    const pk = String(innerPub || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(pk)) return false;
+    const nowEv = Date.now();
+    const sMap = (desk.evAuthedWin ??= new Map());
+    for (const [k, r] of sMap.entries()) { if (nowEv - r.ts >= 60000) sMap.delete(k); }
+    const sCur = sMap.get(pk);
+    if (sCur && sCur.count >= cap) return false;
+    if (!sCur && sMap.size >= 512) sMap.delete(sMap.keys().next().value);
+    sMap.set(pk, { count: sCur ? sCur.count + 1 : 1, ts: sCur ? sCur.ts : nowEv });
+    return true;
   }
 
   async function onEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
-    const senderLow = String(ev.pubkey || "").toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(senderLow)) return false;
-    const nowEv = Date.now();
-    desk.evGlobalWin = (desk.evGlobalWin || []).filter((t) => nowEv - t < 60000);
-    if (desk.evGlobalWin.length >= 48) return false;
-    const sMap = (desk.evSenderWin ??= new Map());
-    for (const [k, r] of sMap.entries()) { if (nowEv - r.ts >= 60000) sMap.delete(k); }
-    const sCur = sMap.get(senderLow);
-    if (sCur && sCur.count >= 12) return false;
-    if (!sCur && sMap.size >= 512) sMap.delete(sMap.keys().next().value);
-    sMap.set(senderLow, { count: sCur ? sCur.count + 1 : 1, ts: sCur ? sCur.ts : nowEv });
-    desk.evGlobalWin.push(nowEv);
+    if ((desk.activeEventVerifies || 0) >= 8) return false;
+    desk.activeEventVerifies = (desk.activeEventVerifies || 0) + 1;
     try {
       if (!(await checkEvent(ev))) return false;
       const plain = await authSigner.nip44Decrypt(ev.pubkey, ev.content);
@@ -1639,7 +1641,8 @@ export async function mountArbiterDesk({
         const tid = String(msg.trade_id || "").trim();
         const trade = desk.trades.get(tid);
         if (!trade) return true;
-        await verifyDisputeTicket({ ticket: msg, trade, signerCall });
+        const vDisp = await verifyDisputeTicket({ ticket: msg, trade, signerCall });
+        if (!admitDeskAuthedSender(vDisp.disputedBy, 8)) return false;
         desk.tickets.set(tid, { ...msg, trade_id: tid });
         desk.status = `${deskTr("arbiter_desk_dispute_received", "Dispute ticket received")}: ${tid}`;
         render();
@@ -1656,6 +1659,7 @@ export async function mountArbiterDesk({
           arbiterRoomPubHex: arbRoom,
           signer: signerCall
         });
+        if (!admitDeskAuthedSender(message.senderPubHex, 24)) return false;
         if (!Array.isArray(trade.chatMessages)) trade.chatMessages = [];
         const roleCount = trade.chatMessages.filter((x) => Number(x.role) === Number(message.role) && x.msgType !== "receipt").length;
         const roleReceipts = trade.chatMessages.filter((x) => Number(x.role) === Number(message.role) && x.msgType === "receipt").length;
@@ -1678,6 +1682,8 @@ export async function mountArbiterDesk({
       return true;
     } catch (_) {
       return false;
+    } finally {
+      desk.activeEventVerifies = Math.max(0, (desk.activeEventVerifies || 1) - 1);
     }
   }
 

@@ -3216,7 +3216,6 @@ async function executeEscrowSettlement(mode = null) {
             contractSignatures: activeTrade.contractSignatures,
             buyerNostrPub: activeTrade.contract.buyerNostrPub,
             sellerNostrPub: activeTrade.contract.sellerNostrPub,
-            principalAtomic: activeTrade.escrowSummary.principalAtomic,
             settlementTxid: res.txidHex,
             feeTxKeyHex,
             txClaimProofHex: activeTrade.txClaimProofHex || null,
@@ -3227,7 +3226,7 @@ async function executeEscrowSettlement(mode = null) {
             usedOnion,
             disputed: Boolean(activeTrade.disputed),
             arbiterRuling: activeTrade.disputed ? (activeTrade.arbiterRuling || null) : null,
-            contract: activeTrade.contract || null,
+            contract: (activeTrade.disputed && activeTrade.arbiterRuling) ? (activeTrade.contract || null) : null,
             signedBuyerAccountCommitmentHex: activeTrade.ceremony?.roleIndex === ROLE_INDEX.SELLER
               ? bucketAccountHash(activeTrade.peerBucketPayload)
               : null,
@@ -3370,11 +3369,9 @@ async function submitReview(tradeId, draft) {
       contractSignatures: rec.contractSignatures,
       buyerNostrPub: rec.contract.buyerNostrPub,
       sellerNostrPub: rec.contract.sellerNostrPub,
-      principalAtomic: rec.escrowSummary.principalAtomic,
       settlementTxid: rec.ceremony.txidHex,
       feeTxKeyHex: rec.ceremony?.feeTxKeyHex || rec.feeTxKeyHex || null,
       txClaimProofHex: rec.txClaimProofHex || null,
-      contract: rec.contract || null,
       currency: rec.code || null,
       makerSide: rec.side || null,
       turnSec: rec.settledTurnSec || null,
@@ -4354,16 +4351,25 @@ async function handleIncomingMakerProposal(packet) {
   const tid = String(packet.tradeId || "").trim();
   if (!tid || openTrades.has(tid) || seenProposalTradeIds.has(tid)) return;
 
+  const claimedSender = String(packet.initiatorNostrPub || "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(claimedSender) || claimedSender === nostrIdentityPubHex.toLowerCase()) return;
   const nowSec = Math.floor(Date.now() / 1000);
+  let earlyPendingCount = 0;
+  let claimedSenderPending = 0;
   for (const [k, existing] of openTrades.entries()) {
     if (existing.awaitingMakerAccept || existing.state === "AWAITING_MAKER_DECISION") {
       const exp = Number(existing.requestExpiresAtUnix || (Number(existing.createdAtUnix || 0) + 3600));
       if (nowSec > exp) {
         openTrades.delete(k);
         await journal.clearTrade(k);
+      } else {
+        earlyPendingCount += 1;
+        if (existing.counterpartyPubHex === claimedSender) claimedSenderPending += 1;
       }
     }
   }
+  if (openTrades.size >= 24 && claimedSenderPending === 0) return;
+  if (earlyPendingCount >= 12 && claimedSenderPending === 0) return;
 
   if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
   const { core, verifiedBucket } = await arbiterDeskMod.verifyContractProposal({
@@ -4484,11 +4490,6 @@ async function handleIncomingMakerProposal(packet) {
     jitter.exactAmountToSend = Number(Number(core.fiatAmount).toFixed(meta.decimals));
   }
 
-  if (seenProposalTradeIds.size >= 512) {
-    const oldestTid = seenProposalTradeIds.values().next().value;
-    if (oldestTid !== undefined) seenProposalTradeIds.delete(oldestTid);
-  }
-  seenProposalTradeIds.add(tid);
   const commitWinMins = Math.min(240, Math.max(15, Number(core.takerCommitWindowMins || 60)));
   const walletAddr = matchedOffer.walletAddress || loadSavedWallets()[0]?.address || "";
   const escrow = computeDualDepositEscrow({
@@ -4583,20 +4584,29 @@ async function handleIncomingMakerProposal(packet) {
   const sameSenderPending = pendingPropIds
     .filter((x) => x.counterpartyPubHex === core.initiatorNostrPub)
     .sort((a, b) => Number(a.createdAtUnix || 0) - Number(b.createdAtUnix || 0));
-  if (sameSenderPending.length >= 2) {
+  if (sameSenderPending.length >= 2 || (pendingPropIds.length >= 12 && sameSenderPending.length >= 1)) {
     const ownOld = sameSenderPending[0];
     openTrades.delete(ownOld.tradeId);
     await journal.clearTrade(ownOld.tradeId);
     const idx = pendingPropIds.indexOf(ownOld);
     if (idx >= 0) pendingPropIds.splice(idx, 1);
   }
-  if (openTrades.has(tid) || pendingPropIds.length >= 12 || openTrades.size >= 24) return;
+  if (openTrades.has(tid) || seenProposalTradeIds.has(tid) || pendingPropIds.length >= 12 || openTrades.size >= 24) return;
+  if (seenProposalTradeIds.size >= 512) {
+    const oldestTid = seenProposalTradeIds.values().next().value;
+    if (oldestTid !== undefined) seenProposalTradeIds.delete(oldestTid);
+  }
+  seenProposalTradeIds.add(tid);
   openTrades.set(tid, rec);
   await journal.saveCheckpoint(tid, rec.state, rec);
   await syncBackgroundWatcher();
   updateNavBadges();
   if (!$("view-my-trades")?.classList.contains("hidden")) renderMyTradesList();
-  notifyUserTradeEvent("MoneroSouk", `${tr("room_incoming_req", "Incoming trade request")} (${tid})`, tid);
+  const nowChimeMs = Date.now();
+  if (!globalThis.__msoukLastPropChimeMs || nowChimeMs - globalThis.__msoukLastPropChimeMs >= 15000) {
+    globalThis.__msoukLastPropChimeMs = nowChimeMs;
+    notifyUserTradeEvent("MoneroSouk", `${tr("room_incoming_req", "Incoming trade request")} (${tid})`, tid);
+  }
 }
 
 async function handleWatchedRoomPacket(rec, msg, ev) {

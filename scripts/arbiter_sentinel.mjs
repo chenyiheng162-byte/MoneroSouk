@@ -195,21 +195,22 @@ export async function startArbiterSentinel({
 
   function admitPreVerifyAttempt(senderPub) {
     if (!/^[0-9a-f]{64}$/.test(senderPub)) return false;
-    if (activeVerifies >= 8) return false;
+    return activeVerifies < 8;
+  }
+  function admitAuthedSentinelSender(innerPub, maxPerMin = 16) {
+    const pk = String(innerPub || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(pk)) return false;
     const now = Date.now();
-    globalVerifyTimes = globalVerifyTimes.filter((t) => now - t < 60000);
-    if (globalVerifyTimes.length >= 32) return false;
     for (const [k, rec] of senderVerifyWindow.entries()) {
       if (now - rec.startMs > 60000) senderVerifyWindow.delete(k);
     }
-    const cur = senderVerifyWindow.get(senderPub);
-    if (cur && cur.count >= 8) return false;
+    const cur = senderVerifyWindow.get(pk);
+    if (cur && cur.count >= maxPerMin) return false;
     if (!cur && senderVerifyWindow.size >= 1024) {
       const oldest = senderVerifyWindow.keys().next().value;
       if (oldest !== undefined) senderVerifyWindow.delete(oldest);
     }
-    senderVerifyWindow.set(senderPub, { count: cur ? cur.count + 1 : 1, startMs: cur ? cur.startMs : now });
-    globalVerifyTimes.push(now);
+    senderVerifyWindow.set(pk, { count: cur ? cur.count + 1 : 1, startMs: cur ? cur.startMs : now });
     return true;
   }
   function checkPartyRateLimit(partyKey, maxPerWindow = 8) {
@@ -485,6 +486,7 @@ export async function startArbiterSentinel({
           arbiterRoomPubHex: trade.roomPubHex,
           signer
         });
+        if (!admitAuthedSentinelSender(message.senderPubHex, 24)) return false;
         if (!Array.isArray(trade.chatMessages)) trade.chatMessages = [];
         const curBytes = JSON.stringify(trade.chatMessages).length;
         const msgCap = alertedTrades.has(tid) ? 200 : 40;
@@ -500,6 +502,7 @@ export async function startArbiterSentinel({
         const trade = trades.get(tid);
         if (!trade) return true;
         const verified = await verifyDisputeTicket({ ticket: msg, trade, signerCall: signer });
+        if (!admitAuthedSentinelSender(verified.disputedBy, 8)) return false;
         const disputeFile = path.join(disputesDir, `${safeFileSlug(tid)}.json`);
         fs.writeFileSync(
           disputeFile,

@@ -339,47 +339,56 @@ export class NostrRelayClient {
       if (typeof sub.verifyEvent === "function" && (!/^[0-9a-f]{64}$/.test(authorPub) || !/^[0-9a-f]{128}$/.test(canonicalSig))) {
         return;
       }
-      const byAuthor = (sub.inFlightByAuthor ??= new Map());
-      const aCur = byAuthor.get(authorPub) || 0;
-      const vCur = sub.verifyingCount || 0;
-      if (aCur >= 8 || sub.inFlight.size >= 64 || (typeof sub.verifyEvent === "function" && vCur >= 32)) return;
       const sigKey = `${canonicalId}:${canonicalSig}`;
-      if (sub.inFlight.has(sigKey)) return;
+      const pendingKeys = (sub.pendingVerifyKeys ??= new Set());
+      if (sub.inFlight.has(sigKey) || pendingKeys.has(sigKey)) return;
+      const vQueue = (sub.verifyQueue ??= []);
+      if (vQueue.length >= 256) return;
       const ev = { ...rawEv, id: canonicalId };
-      sub.inFlight.add(sigKey);
-      byAuthor.set(authorPub, aCur + 1);
-      let countedVerify = false;
-      if (typeof sub.verifyEvent === "function") {
-        sub.verifyingCount = vCur + 1;
-        countedVerify = true;
-      }
-      Promise.resolve()
-        .then(async () => {
-          if (typeof sub.verifyEvent === "function") {
-            const ok = await sub.verifyEvent(ev);
-            if (countedVerify) {
-              sub.verifyingCount = Math.max(0, (sub.verifyingCount || 1) - 1);
-              countedVerify = false;
-            }
-            if (!ok) return;
-          }
-          if (sub.seenIds.has(canonicalId)) return;
-          const accepted = await sub.handler(ev);
-          if (accepted === false) return;
-          sub.seenIds.add(canonicalId);
-          if (sub.seenIds.size > 10000) {
-            const first = sub.seenIds.values().next().value;
-            sub.seenIds.delete(first);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (countedVerify) sub.verifyingCount = Math.max(0, (sub.verifyingCount || 1) - 1);
-          sub.inFlight.delete(sigKey);
-          const rem = (byAuthor.get(authorPub) || 1) - 1;
-          if (rem <= 0) byAuthor.delete(authorPub);
-          else byAuthor.set(authorPub, rem);
-        });
+      pendingKeys.add(sigKey);
+      vQueue.push({ ev, canonicalId, authorPub, sigKey });
+
+      const pumpVerifyQueue = () => {
+        while (vQueue.length > 0 && (sub.verifyingCount || 0) < 16) {
+          const item = vQueue.shift();
+          sub.verifyingCount = (sub.verifyingCount || 0) + 1;
+          Promise.resolve()
+            .then(async () => {
+              let verified = true;
+              try {
+                if (typeof sub.verifyEvent === "function") {
+                  verified = Boolean(await sub.verifyEvent(item.ev));
+                }
+              } finally {
+                pendingKeys.delete(item.sigKey);
+                sub.verifyingCount = Math.max(0, (sub.verifyingCount || 1) - 1);
+                pumpVerifyQueue();
+              }
+              if (!verified || sub.seenIds.has(item.canonicalId) || sub.inFlight.has(item.sigKey)) return;
+              const byAuthor = (sub.inFlightByAuthor ??= new Map());
+              const aCur = byAuthor.get(item.authorPub) || 0;
+              if (aCur >= 16 || sub.inFlight.size >= 64) return;
+              sub.inFlight.add(item.sigKey);
+              byAuthor.set(item.authorPub, aCur + 1);
+              try {
+                const accepted = await sub.handler(item.ev);
+                if (accepted === false) return;
+                sub.seenIds.add(item.canonicalId);
+                if (sub.seenIds.size > 10000) {
+                  const first = sub.seenIds.values().next().value;
+                  sub.seenIds.delete(first);
+                }
+              } finally {
+                sub.inFlight.delete(item.sigKey);
+                const rem = (byAuthor.get(item.authorPub) || 1) - 1;
+                if (rem <= 0) byAuthor.delete(item.authorPub);
+                else byAuthor.set(item.authorPub, rem);
+              }
+            })
+            .catch(() => {});
+        }
+      };
+      pumpVerifyQueue();
     } else if (type === "OK" && typeof msg[1] === "string") {
       if (!this.publishedIds.has(msg[1])) return;
       this.okStatus.set(msg[1], { accepted: msg[2] === true, message: String(msg[3] || "").slice(0, 256) });

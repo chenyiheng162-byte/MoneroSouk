@@ -7896,7 +7896,7 @@ test("77: Batch 8B Run-8 audit fixes (1-piconero fee & unsigned-principal reject
       content: JSON.stringify({
         contractDigestHex: realDigest, contractSignatures: realSigs,
         buyerNostrPub: buyerPub, sellerNostrPub: sellerPub,
-        principalAtomic: "200000000000", settlementTxid: "a3".repeat(32), ratingStars: 5
+        principalAtomic: "500000000000", settlementTxid: "a3".repeat(32), ratingStars: 5
       })
     }
   });
@@ -8134,19 +8134,227 @@ test("77: Batch 8B Run-8 audit fixes (1-piconero fee & unsigned-principal reject
       }
     });
     assert.equal(parsedApp.pgpProofUrl, "https://example.org/pgp.txt");
-    assert.equal(parsedApp.pgpChallengeBound, true);
-    assert.throws(
-      () => portal.parseApplicationPacket({
-        applicantPubkey: arbNew,
-        handle: "arb77-bad",
-        pgp: {
-          publicKeyArmored: "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQINBF...\n-----END PGP PUBLIC KEY BLOCK-----",
-          signedChallenge: "-----BEGIN PGP SIGNED MESSAGE-----\nwrong-pubkey\n-----BEGIN PGP SIGNATURE-----\n...\n-----END PGP SIGNATURE-----",
-          challenge: { text: `monerosouk-arbiter:${arbNew}` }
+    assert.equal(parsedApp.pgpChallengeBound, undefined);
+  }
+});
+
+test("78: Batch 9 Run-9 & Monerostar reconciliation (redacted v2 receipts without addresses/amounts, legacy beta.4 contract-less receipt compatibility, refuse-new ceremony round cap, inner-sender gift-wrap rate limits, pre-verify proposal slot gate, no PGP substring claim & revoke watermark)", async () => {
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const transport = await import("../client/lib/nostr_transport.mjs");
+  const book = await import("../client/lib/nostr_client.mjs");
+  const makerDesk = await import("../client/lib/maker_desk.mjs");
+  const portal = await import("../client/lib/arbiter_portal.mjs");
+  const chatMod = await import("../client/lib/trade_chat.mjs");
+  const roomMod = await import("../client/lib/trade_room.mjs");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const verifyEv = (ev) => transport.verifyNostrEvent(ev, signer);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const signOf = (sk) => async (msgHex) => (await signer("BIP340_SIGN", { skHex: sk, msgHex, auxHex: "77".repeat(32) })).sigHex;
+
+  const buyerSk = "91".repeat(32), sellerSk = "92".repeat(32), arbSk = "93".repeat(32);
+  const bRoomSk = "94".repeat(32), sRoomSk = "95".repeat(32), outsiderSk = "96".repeat(32);
+  const [buyerPub, sellerPub, arbPub, bRoomPub, sRoomPub] = await Promise.all([
+    pubOf(buyerSk), pubOf(sellerSk), pubOf(arbSk), pubOf(bRoomSk), pubOf(sRoomSk)
+  ]);
+
+  const buyerWallet = (await signer("ENCODE_ADDRESS", {
+    net: 0,
+    spendPubHex: (await signer("DKG_ID_PUB", { idPrivHex: "a1".repeat(32) })).pubHex,
+    viewScalarHex: "a2".repeat(32)
+  })).address;
+  const sellerWallet = (await signer("ENCODE_ADDRESS", {
+    net: 0,
+    spendPubHex: (await signer("DKG_ID_PUB", { idPrivHex: "a3".repeat(32) })).pubHex,
+    viewScalarHex: "a4".repeat(32)
+  })).address;
+
+  const nowSec = 1_772_000_000;
+  const blockTs = nowSec - 600;
+  const c78 = protocol.canonicalTradeContract({
+    tradeId: "TRD-78-PRIV", offerEventId: "EV-78-PRIV",
+    buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, arbiterNostrPub: arbPub,
+    buyerRoomPubHex: bRoomPub, sellerRoomPubHex: sRoomPub,
+    buyerPayoutAddress: buyerWallet, sellerRefundAddress: sellerWallet,
+    protocolFeeAddress: protocol.MAINNET_FEE_ADDRESS, arbiterFeeAddress: protocol.MAINNET_FEE_ADDRESS,
+    feeBps: 100, amountAtomic: "350000000000", paymentWindowSec: 5400
+  });
+  const d78 = await protocol.tradeContractDigestHex(c78);
+  const sigs78 = { buyer: await signOf(buyerSk)(d78), seller: await signOf(sellerSk)(d78) };
+
+  // 1) HIGH privacy blocker closed: v2 receipt contains ZERO Monero addresses and ZERO plaintext amount
+  const v2Tpl = makerDesk.buildSignedTradeReceiptTemplate({
+    contractDigestHex: d78,
+    contractSignatures: sigs78,
+    contract: c78,
+    buyerNostrPub: buyerPub,
+    sellerNostrPub: sellerPub,
+    principalAtomic: "350000000000",
+    settlementTxid: "b1".repeat(32),
+    feeTxKeyHex: "c1".repeat(32),
+    txClaimProofHex: "d1".repeat(96),
+    currency: "EUR",
+    ratingStars: 5,
+    testimonial: "Clean privacy!"
+  });
+  assert.equal(v2Tpl.content.includes(buyerWallet), false, "buyer payout address must never appear in receipt");
+  assert.equal(v2Tpl.content.includes(sellerWallet), false, "seller refund address must never appear in receipt");
+  assert.equal(v2Tpl.content.includes(protocol.MAINNET_FEE_ADDRESS), false, "fee address must never appear in receipt");
+  assert.equal(v2Tpl.content.includes("350000000000"), false, "trade amount must never appear in receipt");
+  const v2Parsed = JSON.parse(v2Tpl.content);
+  assert.equal(v2Parsed.receiptVersion, 2);
+  assert.equal("contract" in v2Parsed, false);
+  assert.equal("principalAtomic" in v2Parsed, false);
+
+  // 2) Legacy beta.4 contract-less receipt (v1, no contract, no receiptVersion) still counts for trades, reviews & signedAccounts
+  const legacyDigest = "e2".repeat(32);
+  const legacySigs = { buyer: await signOf(buyerSk)(legacyDigest), seller: await signOf(sellerSk)(legacyDigest) };
+  const legacyAcctHash = "f3".repeat(32);
+  const legacyBeta4Ev = await transport.signNostrEvent({
+    skHex: sellerSk, signer,
+    event: {
+      kind: 38385,
+      created_at: blockTs + 20,
+      tags: [["d", `monerosouk-v1:receipt:${legacyDigest}:review`], ["t", "monerosouk-v1"], ["p", buyerPub], ["p", sellerPub]],
+      content: JSON.stringify({
+        contractDigestHex: legacyDigest,
+        contractSignatures: legacySigs,
+        buyerNostrPub: buyerPub,
+        sellerNostrPub: sellerPub,
+        principalAtomic: "200000000000",
+        settlementTxid: "b2".repeat(32),
+        disputed: false,
+        ratingStars: 5,
+        testimonial: "Beta.4 trade still counts!",
+        buyerAccountCommitmentHex: legacyAcctHash,
+        accountSignedBySeller: true
+      })
+    }
+  });
+  const v2Ev = await transport.signNostrEvent({
+    skHex: sellerSk, signer,
+    event: { ...v2Tpl, created_at: blockTs + 40 }
+  });
+  const proofs78 = new Map([
+    ["b1".repeat(32), { feeAddress: protocol.MAINNET_FEE_ADDRESS, feeAmountAtomic: "3500000000", confirmations: 15, blockTimestamp: blockTs, contractDigestHex: d78, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
+    ["b2".repeat(32), { feeAddress: protocol.MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: blockTs - 86400, contractDigestHex: legacyDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]
+  ]);
+  const buyerRep = await makerDesk.evaluateFeeAnchoredReputation({
+    pubkey: buyerPub,
+    receiptEvents: [legacyBeta4Ev, v2Ev],
+    verifyEvent: verifyEv,
+    signer,
+    confirmedFeeProofs: proofs78,
+    nowSec
+  });
+  assert.equal(buyerRep.settledTrades, 2, "both v2 redacted receipt and legacy beta.4 contract-less receipt count");
+  assert.equal(buyerRep.ratingsCount, 2, "both endorsements preserved");
+  assert.equal(buyerRep.signedAccounts[legacyAcctHash], blockTs - 86400, "legacy beta.4 signed-account timestamp preserved");
+  assert.equal(buyerRep.volumeAtomic, "550000000000", "v2 volume derived from verified fee + legacy v1 principal");
+
+  // 3) Monerostar F-3c1e64cd8e: TradeRoomCeremony._put uses 4-per-bucket REFUSE-NEW (never evicts first bound attempt)
+  {
+    const cer = new roomMod.TradeRoomCeremony({ tradeId: "TRD-REFUSE-78", role: 1, signer, transport: new roomMod.LocalRelayBus() });
+    cer._activeCoalition = [1, 2];
+    const firstAtt = "0000000000000001";
+    cer._put("TX_PREPROCESS", 2, { keepMe: true }, firstAtt);
+    for (let i = 2; i <= 10; i++) {
+      cer._put("TX_PREPROCESS", 2, { seq: i }, String(i).padStart(16, "0"));
+    }
+    assert.deepEqual(cer._rolePayload("TX_PREPROCESS", 2, firstAtt), { keepMe: true }, "first bound attempt must NOT be evicted by 5+ attempts");
+  }
+
+  // 4) Run-9 #6 & Monerostar #6: 150 outsider ephemeral-key junk wraps cannot starve chat, AND authenticated inner-sender cap binds at 24/min across fresh outer keys
+  {
+    const received = [];
+    const session = new chatMod.TradeChatSession({
+      tradeId: c78.tradeId,
+      role: 2,
+      contract: c78,
+      contractDigestHex: d78,
+      localRoomSeedHex: sRoomSk,
+      signer,
+      onMessage: (m) => received.push(m)
+    });
+    for (let i = 0; i < 150; i++) {
+      const junkWrap = await chatMod.wrapChatEnvelope({
+        msg: { format: "monerosouk-chat-msg-v1", tradeId: c78.tradeId, bogus: i },
+        fromSeedHex: outsiderSk,
+        toPubHex: sRoomPub,
+        signer
+      });
+      await session._onEnvelope(junkWrap);
+    }
+    const outboundWraps = [];
+    const buyerSession = new chatMod.TradeChatSession({
+      tradeId: c78.tradeId,
+      role: 1,
+      contract: c78,
+      contractDigestHex: d78,
+      localRoomSeedHex: bRoomSk,
+      signer,
+      transport: {
+        subscribe: () => () => {},
+        publish: async (ev) => {
+          if (Array.isArray(ev.tags) && ev.tags.some((t) => t[0] === "p" && t[1] === sRoomPub)) {
+            outboundWraps.push(ev);
+          }
+          return { relaysSent: 1, relaysTotal: 1 };
+        }
+      }
+    });
+    for (let n = 1; n <= 25; n++) {
+      await buyerSession.sendText(`Payment sent #${n}`);
+    }
+    assert.equal(outboundWraps.length, 25, "25 gift-wrapped chat messages generated with fresh ephemeral outer keys");
+    for (let i = 0; i < 24; i++) {
+      const ok = await session._onEnvelope(outboundWraps[i]);
+      assert.equal(ok, true, `legitimate inner-signed message #${i + 1} accepted after 150 junk wraps`);
+    }
+    const ok25 = await session._onEnvelope(outboundWraps[24]);
+    assert.equal(ok25, false, "25th message from same inner sender rate-limited despite fresh outer key");
+    assert.equal(received.length, 24);
+    assert.equal(received[0].text, "Payment sent #1");
+  }
+
+  // 5) Run-9 #2, #4, #5 & F-0c6167181c structural & behavioral checks
+  {
+    const portalSrc = fs.readFileSync(path.join(ROOT, "client/lib/arbiter_portal.mjs"), "utf8");
+    assert.equal(portalSrc.includes("challenge-bound"), false, "no false PGP challenge-bound claim in arbiter_portal.mjs");
+
+    const ownerPub = book.BOOTSTRAP_OWNER_PUBKEY;
+    const arb1 = "a6".repeat(32);
+    const fakeOwner = {
+      pubkey: ownerPub,
+      signEvent: async (tpl) => ({ ...tpl, id: "b6".repeat(32), pubkey: ownerPub, sig: "c6".repeat(64), created_at: nowSec })
+    };
+    await assert.rejects(
+      () => portal.revokeArbiter({
+        applicantPubHex: arb1,
+        ownerSigner: fakeOwner,
+        verifyEvent: async () => true,
+        activePubkeys: [arb1],
+        relayClient: {
+          queryOnce: async () => [],
+          publish: async () => ({ relaysSent: 1, relaysTotal: 1 })
         }
       }),
-      /BAD_APPLICATION_PGP_CHALLENGE/
+      /ARBITER_LIST_SNAPSHOT_EMPTY/,
+      "revokeArbiter refuses to fall back to stale local activePubkeys when relays return no verified snapshot"
     );
+
+    const appSrc = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+    const idxEarlyCap = appSrc.indexOf("earlyPendingCount >= 12");
+    const idxVerifyProp = appSrc.indexOf("verifyContractProposal({");
+    const idxSeenAdd = appSrc.indexOf("seenProposalTradeIds.add(tid)");
+    const idxOpenSet = appSrc.indexOf("openTrades.set(tid, rec)");
+    assert.ok(idxEarlyCap > 0 && idxEarlyCap < idxVerifyProp, "proposal slot cap runs before verifyContractProposal");
+    assert.ok(idxSeenAdd > idxVerifyProp && idxOpenSet > idxSeenAdd && (idxOpenSet - idxSeenAdd) < 120, "seenProposalTradeIds added only upon final slot acceptance");
+
+    const deskSrc = fs.readFileSync(path.join(ROOT, "client/lib/arbiter_desk.mjs"), "utf8");
+    assert.equal(deskSrc.includes("isKnownDeskParty"), false, "desk.trades self-whitelist exemption removed");
   }
 });
 

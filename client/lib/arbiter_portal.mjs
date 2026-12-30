@@ -161,20 +161,8 @@ export function parseApplicationPacket(input) {
   const pgpObj = data.pgp && typeof data.pgp === "object" ? data.pgp : null;
   const pgpKey = cleanString(pgpObj?.publicKeyArmored || data.pgpPublicKeyArmored, 16384);
   const pgpSig = cleanString(pgpObj?.signedChallenge || data.pgpSignedChallenge, 16384);
-  const pgpChallenge = cleanString(pgpObj?.challenge?.text, 1024);
   const pgpProofUrl = cleanString(data.pgpProofUrl || pgpObj?.proofUrl, 240);
-  const hasArmoredKey = pgpKey.includes("-----BEGIN PGP PUBLIC KEY BLOCK-----") && pgpKey.includes("-----END PGP PUBLIC KEY BLOCK-----");
-  const hasSignedMsg = pgpSig.includes("-----BEGIN PGP SIGNED MESSAGE-----") && pgpSig.includes("-----BEGIN PGP SIGNATURE-----");
-  const pgpChallengeBound = Boolean(
-    hasArmoredKey
-    && hasSignedMsg
-    && pgpSig.toLowerCase().includes(applicantPubkey)
-    && (!pgpChallenge || pgpSig.includes(pgpChallenge))
-  );
-  if ((pgpChallenge || pgpSig.includes("-----BEGIN PGP")) && !pgpChallengeBound) {
-    throw new Error("BAD_APPLICATION_PGP_CHALLENGE");
-  }
-  const pgpFingerprint = cleanString(data.pgpFingerprint, 80) || (pgpChallengeBound ? "challenge-bound-pgp-key" : "");
+  const pgpArmoredPresent = Boolean(pgpKey || pgpSig);
   return {
     ...data,
     format: String(data.format || APPLICATION_FORMAT),
@@ -182,9 +170,9 @@ export function parseApplicationPacket(input) {
     applicantPubkey,
     npub: cleanString(data.npub, 120),
     arbiterPubkey: applicantPubkey,
-    pgpFingerprint,
+    pgpFingerprint: cleanString(data.pgpFingerprint, 80),
     pgpProofUrl,
-    pgpChallengeBound
+    pgpArmoredPresent
   };
 }
 
@@ -242,7 +230,7 @@ export async function approveArbiterApplication({
   if (snap && snap.found && Number(minListCreatedAt || 0) > 0 && snap.createdAt < Number(minListCreatedAt)) {
     throw new Error("STALE_ARBITER_LIST_SNAPSHOT");
   }
-  if (snap && !snap.found && !activePubkeys.length && !allowEmptyBootstrap) {
+  if (snap && !snap.found && !allowEmptyBootstrap) {
     throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
   }
   const authBase = snap && snap.found ? snap.arbiters : activePubkeys;
@@ -268,8 +256,9 @@ export async function revokeArbiter({
   if (snap && snap.found && Number(minListCreatedAt || 0) > 0 && snap.createdAt < Number(minListCreatedAt)) {
     throw new Error("STALE_ARBITER_LIST_SNAPSHOT");
   }
+  if (snap && !snap.found) throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
   const authBase = uniquePubkeys(snap && snap.found ? snap.arbiters : activePubkeys);
-  if ((snap && !snap.found && !activePubkeys.length) || !authBase.length) throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
+  if (!authBase.length) throw new Error("ARBITER_LIST_SNAPSHOT_EMPTY");
   const next = authBase.filter((p) => p !== applicant);
   const list = await signAndPublish(ownerSigner, relayClient, buildActiveArbiterListTemplate({ pubkeys: next }));
   return { listEvent: list.event, activePubkeys: next, relaysSent: list.relaysSent };
@@ -483,8 +472,11 @@ async function loadOwnerData(ctx) {
       verifiedLists.push(ev);
     }
     const parsedLists = verifiedLists.map(parseActiveArbiterList).filter(Boolean).sort((a, b) => b.createdAt - a.createdAt);
+    let storedTs = 0;
+    try { storedTs = Number(globalThis.localStorage?.getItem("monerosouk_arbiter_list_ts_v1") || 0) || 0; } catch (_) {}
     portalState.activePubkeys = parsedLists[0]?.arbiters || [];
-    portalState.lastListCreatedAt = Math.max(Number(portalState.lastListCreatedAt || 0), Number(parsedLists[0]?.createdAt || 0));
+    portalState.lastListCreatedAt = Math.max(storedTs, Number(portalState.lastListCreatedAt || 0), Number(parsedLists[0]?.createdAt || 0));
+    try { if (portalState.lastListCreatedAt > 0) globalThis.localStorage?.setItem("monerosouk_arbiter_list_ts_v1", String(portalState.lastListCreatedAt)); } catch (_) {}
     const incoming = [];
     for (const ev of apps) {
       try {
@@ -519,7 +511,7 @@ function ownerPanel(ctx) {
       el("strong", {}, packet.handle),
       el("div", { class: "sub mono", dir: "ltr", text: packet.applicantPubkey }),
       el("div", { class: "sub", text: packet.npub || packet.contact?.matrix || "" }),
-      el("div", { class: "sub", text: `PGP: ${packet.pgpChallengeBound ? "challenge-bound" : (packet.pgpFingerprint ? String(packet.pgpFingerprint).slice(0, 24) : "not provided")} · proof: ${packet.pgpProofUrl || "none"}` }),
+      el("div", { class: "sub", text: `PGP: ${packet.pgpFingerprint ? String(packet.pgpFingerprint).slice(0, 24) : (packet.pgpArmoredPresent ? "unverified armored text (check gpg)" : "not provided")} · proof: ${packet.pgpProofUrl || "none"}` }),
       approved
         ? el("span", { class: "badge", text: tr("arbiter_approved", "Approved") })
         : el("button", {
@@ -540,6 +532,7 @@ function ownerPanel(ctx) {
                 });
                 portalState.activePubkeys = res.activePubkeys;
                 portalState.lastListCreatedAt = Math.max(Number(portalState.lastListCreatedAt || 0), Number(res.listEvent?.created_at || 0));
+                try { globalThis.localStorage?.setItem("monerosouk_arbiter_list_ts_v1", String(portalState.lastListCreatedAt)); } catch (_) {}
                 setNotice(`Approved ${packet.handle}: ${res.awardEvent.id.slice(0, 12)}... / list ${res.listEvent.id.slice(0, 12)}...`);
                 if (typeof ctx.onPublished === "function") void ctx.onPublished();
               } finally { rc.close(); }
@@ -562,6 +555,8 @@ function ownerPanel(ctx) {
                 verifyEvent: ctx.verifyEvent
               });
               portalState.activePubkeys = res.activePubkeys;
+              portalState.lastListCreatedAt = Math.max(Number(portalState.lastListCreatedAt || 0), Number(res.listEvent?.created_at || 0));
+              try { globalThis.localStorage?.setItem("monerosouk_arbiter_list_ts_v1", String(portalState.lastListCreatedAt)); } catch (_) {}
               setNotice(`Revoked ${packet.handle}: list ${res.listEvent.id.slice(0, 12)}...`);
               if (typeof ctx.onPublished === "function") void ctx.onPublished();
             } finally { rc.close(); }

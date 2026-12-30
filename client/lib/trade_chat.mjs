@@ -190,20 +190,6 @@ export async function verifyChatMessage({
     if (typeof msg.attachmentB64 !== "string" || msg.attachmentB64.length > 68000) {
       throw new Error("RECEIPT_IMAGE_TOO_LARGE");
     }
-    decodedBytes = base64ToBytes(msg.attachmentB64);
-    if (decodedBytes.length < 16 || decodedBytes.length > MAX_RECEIPT_IMAGE_BYTES) {
-      throw new Error("RECEIPT_IMAGE_TOO_LARGE");
-    }
-    if (decodedBytes.length !== Number(msg.attachmentBytes)) {
-      throw new Error("CHAT_ATTACHMENT_SIZE_MISMATCH");
-    }
-    if (hasExifOrGpsMarkers(decodedBytes)) {
-      throw new Error("CHAT_RECEIPT_UNSTRIPPED_METADATA");
-    }
-    const gotSha = bytesToHex(await sha256(decodedBytes));
-    if (gotSha !== String(msg.attachmentSha256 || "").toLowerCase()) {
-      throw new Error("CHAT_ATTACHMENT_HASH_MISMATCH");
-    }
   } else {
     throw new Error("CHAT_BAD_MSG_TYPE");
   }
@@ -219,6 +205,23 @@ export async function verifyChatMessage({
     sigHex: String(msg.sigHex).toLowerCase()
   });
   if (!ok || !ok.valid) throw new Error("CHAT_BAD_SIGNATURE");
+
+  if (msg.msgType === "receipt") {
+    decodedBytes = base64ToBytes(msg.attachmentB64);
+    if (decodedBytes.length < 16 || decodedBytes.length > MAX_RECEIPT_IMAGE_BYTES) {
+      throw new Error("RECEIPT_IMAGE_TOO_LARGE");
+    }
+    if (decodedBytes.length !== Number(msg.attachmentBytes)) {
+      throw new Error("CHAT_ATTACHMENT_SIZE_MISMATCH");
+    }
+    if (hasExifOrGpsMarkers(decodedBytes)) {
+      throw new Error("CHAT_RECEIPT_UNSTRIPPED_METADATA");
+    }
+    const gotSha = bytesToHex(await sha256(decodedBytes));
+    if (gotSha !== String(msg.attachmentSha256 || "").toLowerCase()) {
+      throw new Error("CHAT_ATTACHMENT_HASH_MISMATCH");
+    }
+  }
   return { message: { ...canonicalChatBody(msg), attachmentB64: msg.attachmentB64 || "", digestHex, sigHex: String(msg.sigHex).toLowerCase() }, jpegBytes: decodedBytes };
 }
 
@@ -234,24 +237,21 @@ export async function wrapChatEnvelope({ msg, fromSeedHex, toPubHex, signer }) {
   });
 }
 
-function admitSenderAttempt(stateHolder, keyField, senderRaw, maxPerSender = 24, maxGlobal = 96) {
-  const sender = String(senderRaw || "").toLowerCase();
+function admitAuthedInnerSender(stateHolder, keyField, authedSenderRaw, maxPerSender = 24) {
+  const sender = String(authedSenderRaw || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(sender)) return false;
   const now = Date.now();
-  const st = (stateHolder[keyField] ??= { global: [], bySender: new Map() });
-  st.global = st.global.filter((t) => now - t < 60000);
-  if (st.global.length >= maxGlobal) return false;
-  for (const [k, rec] of st.bySender.entries()) {
-    if (now - rec.ts >= 60000) st.bySender.delete(k);
+  const bySender = (stateHolder[keyField] ??= new Map());
+  for (const [k, rec] of bySender.entries()) {
+    if (now - rec.ts >= 60000) bySender.delete(k);
   }
-  const cur = st.bySender.get(sender);
+  const cur = bySender.get(sender);
   if (cur && cur.count >= maxPerSender) return false;
-  if (!cur && st.bySender.size >= 512) {
-    const oldest = st.bySender.keys().next().value;
-    if (oldest !== undefined) st.bySender.delete(oldest);
+  if (!cur && bySender.size >= 512) {
+    const oldest = bySender.keys().next().value;
+    if (oldest !== undefined) bySender.delete(oldest);
   }
-  st.bySender.set(sender, { count: cur ? cur.count + 1 : 1, ts: cur ? cur.ts : now });
-  st.global.push(now);
+  bySender.set(sender, { count: cur ? cur.count + 1 : 1, ts: cur ? cur.ts : now });
   return true;
 }
 
@@ -358,7 +358,6 @@ export class TradeChatSession {
 
   async _onEnvelope(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
-    if (!admitSenderAttempt(this, "_chatWin", ev.pubkey, 24, 96)) return false;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const ck = await conversationKeyFromSigner({
@@ -369,6 +368,7 @@ export class TradeChatSession {
       const plain = await nip44Decrypt(ev.content, ck);
       const parsed = JSON.parse(plain);
       if (!parsed || parsed.format !== CHAT_MSG_FORMAT) return false;
+      if (this.byId.has(String(parsed.msgId || ""))) return true;
       const { message } = await verifyChatMessage({
         msg: parsed,
         contract: this.contract,
@@ -376,6 +376,7 @@ export class TradeChatSession {
         arbiterRoomPubHex: this.arbiterRoomPubHex,
         signer: this.signer
       });
+      if (!admitAuthedInnerSender(this, "_chatAuthedWin", message.senderPubHex, 24)) return false;
       this._recordVerified(message);
       return true;
     } catch (_) {
@@ -588,7 +589,8 @@ export class MultiRoomTradeWatcher {
 
   async _handleInboxEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
-    if (!admitSenderAttempt(this, "_inboxWin", ev.pubkey, 8, 120)) return false;
+    if ((this._activeInboxDecrypts || 0) >= 8) return false;
+    this._activeInboxDecrypts = (this._activeInboxDecrypts || 0) + 1;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const plain = await this.decryptInbox(ev.pubkey, ev.content);
@@ -601,12 +603,13 @@ export class MultiRoomTradeWatcher {
       return true;
     } catch (_) {
       return false;
+    } finally {
+      this._activeInboxDecrypts = Math.max(0, (this._activeInboxDecrypts || 1) - 1);
     }
   }
 
   async _handleRoomEvent(rec, ev) {
     if (!rec || !ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
-    if (!admitSenderAttempt(this, "_roomWin", ev.pubkey, 24, 160)) return false;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const ck = await conversationKeyFromSigner({
@@ -628,6 +631,7 @@ export class MultiRoomTradeWatcher {
           arbiterRoomPubHex: arbPeer ? arbPeer.roomPubHex : null,
           signer: this.signer
         });
+        if (!admitAuthedInnerSender(this, "_roomAuthedWin", message.senderPubHex, 24)) return false;
         if (!Array.isArray(rec.chatMessages)) rec.chatMessages = [];
         if (rec.chatMessages.some((m) => m.msgId === message.msgId)) return true;
         const role = Number(message.role);
