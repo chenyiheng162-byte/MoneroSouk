@@ -234,13 +234,29 @@ export class TradeRoomCeremony {
     }
     const k = this._key(round, rNum, attempt);
     if (this.received.has(k)) return;
+    const nowPut = Date.now();
+    const tsMap = (this.receivedAt ??= new Map());
+    if (attempt) {
+      for (const ek of [...this.received.keys()]) {
+        const ps = ek.split("|");
+        if (ps[0] === round && Number(ps[2]) === rNum && ps[1] && nowPut - (tsMap.get(ek) || nowPut) > 90000) {
+          this.received.delete(ek);
+          tsMap.delete(ek);
+        }
+      }
+    }
     let sameBucketCount = 0;
+    let sameRoleCount = 0;
     for (const ek of this.received.keys()) {
       const ps = ek.split("|");
-      if (ps[0] === round && Number(ps[2]) === rNum) sameBucketCount += 1;
+      if (Number(ps[2]) === rNum) {
+        sameRoleCount += 1;
+        if (ps[0] === round) sameBucketCount += 1;
+      }
     }
-    if (sameBucketCount >= 4 || this.received.size >= 64) return;
+    if (sameBucketCount >= 4 || sameRoleCount >= 20 || this.received.size >= 64) return;
     this.received.set(k, payload);
+    tsMap.set(k, nowPut);
     const remaining = this.waiters.filter(
       (w) => w.round === round && (w.attempt === null || (w.attempt || "") === attempt)
     );
@@ -343,11 +359,18 @@ export class TradeRoomCeremony {
   _clearCompletedAttempt(attempt) {
     if (!attempt) return;
     for (const ek of [...this.received.keys()]) {
-      if (ek.split("|")[1] === attempt) this.received.delete(ek);
+      if (ek.split("|")[1] === attempt) {
+        this.received.delete(ek);
+        this.receivedAt?.delete(ek);
+      }
     }
   }
   async _onEnvelope(env) {
     if (!env || env.kind !== KIND_GIFT_WRAP || typeof env.content !== "string" || env.content.length > 131072) return false;
+    const nowEnv = Date.now();
+    this._envPreWin = (this._envPreWin || []).filter((t) => nowEnv - t < 60000);
+    if (this._envPreWin.length >= 300) return false;
+    this._envPreWin.push(nowEnv);
     if (typeof env.sig === "string" && !(this.transport && this.transport.subscriptions instanceof Map)) {
       if (!(await verifyNostrEvent(env, this.signer))) return false;
     }

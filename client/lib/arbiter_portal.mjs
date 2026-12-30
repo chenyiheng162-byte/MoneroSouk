@@ -511,7 +511,7 @@ function ownerPanel(ctx) {
       el("strong", {}, packet.handle),
       el("div", { class: "sub mono", dir: "ltr", text: packet.applicantPubkey }),
       el("div", { class: "sub", text: packet.npub || packet.contact?.matrix || "" }),
-      el("div", { class: "sub", text: `PGP: ${packet.pgpFingerprint ? String(packet.pgpFingerprint).slice(0, 24) : (packet.pgpArmoredPresent ? "unverified armored text (check gpg)" : "not provided")} · proof: ${packet.pgpProofUrl || "none"}` }),
+      el("div", { class: "sub", text: `PGP (unverified claim, check gpg): ${packet.pgpFingerprint ? String(packet.pgpFingerprint).slice(0, 24) : (packet.pgpArmoredPresent ? "armored block attached" : "not provided")} · proof: ${packet.pgpProofUrl || "none"}` }),
       approved
         ? el("span", { class: "badge", text: tr("arbiter_approved", "Approved") })
         : el("button", {

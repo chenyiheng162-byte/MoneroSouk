@@ -2741,7 +2741,6 @@ test("39: beta.6 Chunk 2A anon nyms, encrypted backup, dual-deposit Tier-0/Tier-
       content: JSON.stringify({
         contractDigestHex: sb.digestHex,
         contractSignatures: dualSigs,
-        contract: sb.contract,
         buyerNostrPub: buyerPub,
         sellerNostrPub: sellerPub,
         principalAtomic: sb.contract.amountAtomic,
@@ -8356,5 +8355,232 @@ test("78: Batch 9 Run-9 & Monerostar reconciliation (redacted v2 receipts withou
     const deskSrc = fs.readFileSync(path.join(ROOT, "client/lib/arbiter_desk.mjs"), "utf8");
     assert.equal(deskSrc.includes("isKnownDeskParty"), false, "desk.trades self-whitelist exemption removed");
   }
+});
+
+test("79: Batch 10 AGENTS.md, Monerostar Addendum 2 & Run-10 closes (AGENTS.md & modified-client disclosure, 10000 XMR receipt volume clamp, upfront verifyArbiterRuling gate on v1/v2 contract receipts, persistent dedupState, 20-per-role ceremony cap & desk reserved slot)", async () => {
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const transport = await import("../client/lib/nostr_transport.mjs");
+  const makerDesk = await import("../client/lib/maker_desk.mjs");
+  const roomMod = await import("../client/lib/trade_room.mjs");
+
+  // 1) AGENTS.md exists, follows zero-dash / zero-emoji rules, and SECURITY.md documents modified-client contract exposure
+  const agentsPath = path.join(ROOT, "AGENTS.md");
+  assert.equal(fs.existsSync(agentsPath), true, "AGENTS.md must exist at repo root");
+  const agentsMd = fs.readFileSync(agentsPath, "utf8");
+  assert.equal(/[\u2013\u2014]/.test(agentsMd), false, "AGENTS.md must contain zero en-dashes or em-dashes");
+  for (const heading of [
+    "# MoneroSouk: Overview for Agents",
+    "## Existing Data",
+    "## Function Review Sanity Checks",
+    "## Implementation Preferences",
+    "## Key Tools for Development",
+    "## Representative Users and Threat Models",
+    "## Moral Principles"
+  ]) {
+    assert.ok(agentsMd.includes(heading), `AGENTS.md missing section ${heading}`);
+  }
+  const secMd = fs.readFileSync(path.join(ROOT, "SECURITY.md"), "utf8");
+  assert.equal(/[\u2013\u2014]/.test(secMd), false, "SECURITY.md must contain zero en-dashes or em-dashes");
+  assert.match(secMd, /modified client.*subaddress/is, "SECURITY.md documents modified-client contract publication & fresh subaddress guidance");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const verifyEv = (ev) => transport.verifyNostrEvent(ev, signer);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const signOf = (sk) => async (msgHex) => (await signer("BIP340_SIGN", { skHex: sk, msgHex, auxHex: "79".repeat(32) })).sigHex;
+
+  const buyerSk = "a1".repeat(32), sellerSk = "a2".repeat(32), arbSk = "a3".repeat(32), copySk = "a4".repeat(32);
+  const [buyerPub, sellerPub, arbPub, copyPub] = await Promise.all([
+    pubOf(buyerSk), pubOf(sellerSk), pubOf(arbSk), pubOf(copySk)
+  ]);
+  const nowSec = 1_773_000_000;
+  const blockTs = nowSec - 600;
+
+  // 2) Monerostar Addendum 2 #1: huge fee output clamps single-trade volume to MAX_PROTOCOL_TRADE_XMR (10,000 XMR)
+  const dWhale = "b1".repeat(32);
+  const sigsWhale = { buyer: await signOf(buyerSk)(dWhale), seller: await signOf(sellerSk)(dWhale) };
+  const whaleTpl = makerDesk.buildSignedTradeReceiptTemplate({
+    contractDigestHex: dWhale,
+    contractSignatures: sigsWhale,
+    buyerNostrPub: buyerPub,
+    sellerNostrPub: sellerPub,
+    settlementTxid: "c1".repeat(32)
+  });
+  const whaleEv = await transport.signNostrEvent({
+    skHex: sellerSk, signer,
+    event: { ...whaleTpl, created_at: blockTs + 30 }
+  });
+  const whaleProofs = new Map([
+    // 500 XMR fee (would imply 50,000 XMR uncapped, exceeding 10,000 XMR protocol max)
+    ["c1".repeat(32), {
+      feeAddress: protocol.MAINNET_FEE_ADDRESS,
+      feeAmountAtomic: (500n * 1_000_000_000_000n).toString(),
+      confirmations: 15,
+      blockTimestamp: blockTs,
+      contractDigestHex: dWhale,
+      buyerNostrPub: buyerPub,
+      sellerNostrPub: sellerPub
+    }]
+  ]);
+  const whaleRep = await makerDesk.evaluateFeeAnchoredReputation({
+    pubkey: sellerPub,
+    receiptEvents: [whaleEv],
+    verifyEvent: verifyEv,
+    signer,
+    confirmedFeeProofs: whaleProofs,
+    nowSec
+  });
+  assert.equal(whaleRep.settledTrades, 1);
+  assert.equal(
+    whaleRep.volumeAtomic,
+    (BigInt(protocol.MAX_PROTOCOL_TRADE_XMR) * 1_000_000_000_000n).toString(),
+    "single-trade volume clamped to 10,000 XMR ceiling"
+  );
+
+  // 3) Monerostar Addendum 2 #2: both v2 AND legacy v1 receipts carrying body.contract with an unverified/forged ruling are rejected outright
+  const leakContract = protocol.canonicalTradeContract({
+    tradeId: "TRD-79-LEAK", offerEventId: "EV-79-LEAK",
+    buyerNostrPub: buyerPub, sellerNostrPub: sellerPub, arbiterNostrPub: arbPub,
+    buyerRoomPubHex: "11".repeat(32), sellerRoomPubHex: "22".repeat(32),
+    buyerPayoutAddress: protocol.MAINNET_FEE_ADDRESS,
+    sellerRefundAddress: protocol.MAINNET_FEE_ADDRESS,
+    protocolFeeAddress: protocol.MAINNET_FEE_ADDRESS,
+    arbiterFeeAddress: protocol.MAINNET_FEE_ADDRESS,
+    feeBps: 100, amountAtomic: "200000000000", paymentWindowSec: 5400
+  });
+  const leakDigest = await protocol.tradeContractDigestHex(leakContract);
+  const leakSigs = { buyer: await signOf(buyerSk)(leakDigest), seller: await signOf(sellerSk)(leakDigest) };
+
+  const fakeV2DisputeEv = await transport.signNostrEvent({
+    skHex: buyerSk, signer,
+    event: {
+      kind: 38385, created_at: blockTs + 40, tags: [["t", "monerosouk-v1"]],
+      content: JSON.stringify({
+        receiptVersion: 2,
+        contractDigestHex: leakDigest,
+        contractSignatures: leakSigs,
+        buyerNostrPub: buyerPub,
+        sellerNostrPub: sellerPub,
+        settlementTxid: "c2".repeat(32),
+        disputed: true,
+        arbiterRuling: { format: "monerosouk-arbiter-ruling-v1", bogus: true },
+        contract: leakContract,
+        ratingStars: 1
+      })
+    }
+  });
+  const fakeV1ContractEv = await transport.signNostrEvent({
+    skHex: buyerSk, signer,
+    event: {
+      kind: 38385, created_at: blockTs + 45, tags: [["t", "monerosouk-v1"]],
+      content: JSON.stringify({
+        contractDigestHex: leakDigest,
+        contractSignatures: leakSigs,
+        buyerNostrPub: buyerPub,
+        sellerNostrPub: sellerPub,
+        principalAtomic: "200000000000",
+        settlementTxid: "c3".repeat(32),
+        disputed: false,
+        contract: leakContract,
+        ratingStars: 1
+      })
+    }
+  });
+  const leakProofs = new Map([
+    ["c2".repeat(32), { feeAddress: protocol.MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: blockTs, contractDigestHex: leakDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }],
+    ["c3".repeat(32), { feeAddress: protocol.MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: blockTs, contractDigestHex: leakDigest, buyerNostrPub: buyerPub, sellerNostrPub: sellerPub }]
+  ]);
+  const leakRep = await makerDesk.evaluateFeeAnchoredReputation({
+    pubkey: sellerPub,
+    receiptEvents: [fakeV2DisputeEv, fakeV1ContractEv],
+    verifyEvent: verifyEv,
+    signer,
+    confirmedFeeProofs: leakProofs,
+    nowSec
+  });
+  assert.equal(leakRep.settledTrades, 0, "contract-bearing v1 and v2 receipts without valid arbiter ruling rejected");
+  assert.equal(leakRep.ratingsCount, 0);
+
+  // 4) Persistent dedupState across refreshVerifiedReputationMap passes blocks late copycat txid reuse without double-counting
+  const sharedDedup = { settledByTxid: new Map(), globalSeenContracts: new Map() };
+  const proofCache = new Map([
+    ["c1".repeat(32), {
+      txid: "c1".repeat(32),
+      feeAddress: protocol.MAINNET_FEE_ADDRESS,
+      feeAmountAtomic: "2000000000",
+      confirmations: 15,
+      blockTimestamp: blockTs,
+      contractDigestHex: dWhale,
+      buyerNostrPub: buyerPub,
+      sellerNostrPub: sellerPub
+    }]
+  ]);
+  const pass1 = await makerDesk.refreshVerifiedReputationMap({
+    pubkeys: [sellerPub],
+    receiptEvents: [whaleEv],
+    lookupNodes: [],
+    proofCache,
+    dedupState: sharedDedup,
+    verifyEvent: verifyEv,
+    signer,
+    nowSec
+  });
+  assert.equal(pass1.reputations.get(sellerPub).settledTrades, 1);
+  const dCopy = "b9".repeat(32);
+  const copyEv = await transport.signNostrEvent({
+    skHex: copySk, signer,
+    event: {
+      ...makerDesk.buildSignedTradeReceiptTemplate({
+        contractDigestHex: dCopy,
+        contractSignatures: { buyer: await signOf(copySk)(dCopy), seller: await signOf(arbSk)(dCopy) },
+        buyerNostrPub: copyPub,
+        sellerNostrPub: arbPub,
+        settlementTxid: "c1".repeat(32)
+      }),
+      created_at: blockTs + 90
+    }
+  });
+  const pass2 = await makerDesk.refreshVerifiedReputationMap({
+    pubkeys: [sellerPub, copyPub],
+    receiptEvents: [copyEv],
+    lookupNodes: [],
+    proofCache: new Map([
+      ["c1".repeat(32), { ...proofCache.get("c1".repeat(32)), contractDigestHex: dCopy, buyerNostrPub: copyPub, sellerNostrPub: arbPub }]
+    ]),
+    dedupState: sharedDedup,
+    verifyEvent: verifyEv,
+    signer,
+    nowSec
+  });
+  assert.equal(pass2.reputations.get(sellerPub).settledTrades, 1, "persisted settled trade retained without double-count");
+  assert.equal(pass2.reputations.get(copyPub).settledTrades, 0, "copycat reusing previously seen txid blocked across passes");
+
+  // 5) Run-10 ceremony per-role total cap (20 of 64) prevents one peer from filling 52/64 slots across rounds
+  {
+    const cer = new roomMod.TradeRoomCeremony({ tradeId: "TRD-ROLECAP-79", role: 1, signer, transport: new roomMod.LocalRelayBus() });
+    const signingRounds = [
+      "TX_PROPOSAL", "TX_PREPROCESS", "TX_SHARE", "TX_COMPLETE",
+      "ESCROW_PROPOSAL", "ESCROW_PREPROCESS", "ESCROW_SHARE", "ESCROW_COMPLETE",
+      "SIGN_PROPOSAL", "SIGN_PREPROCESS", "SIGN_SHARE", "SIGN_COMPLETE"
+    ];
+    for (const rnd of signingRounds) {
+      for (let i = 1; i <= 4; i++) {
+        cer._put(rnd, 3, { spam: true }, String(i).padStart(16, "0"));
+      }
+    }
+    assert.equal(cer.received.size, 20, "single role capped at 20 total slots across all rounds");
+    cer._put("ID_PUB", 2, { idPubHex: "aa".repeat(32) }, "");
+    assert.ok(cer._rolePayload("ID_PUB", 2, ""), "honest role 2 still has plenty of room in received map");
+  }
+
+  // 6) Run-10 structural guards: no claimedSenderPending early bypass, 300/min pre-verify ceilings, reserved desk slot & explicit unverified PGP label
+  const appSrc = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  assert.equal(appSrc.includes("claimedSenderPending"), false, "unauthenticated claimedSenderPending full-slot bypass removed");
+  assert.ok(appSrc.includes("persistentRepDedupState"), "app.js persists dedupState across reputation refreshes");
+  const deskSrc = fs.readFileSync(path.join(ROOT, "client/lib/arbiter_desk.mjs"), "utf8");
+  assert.ok(deskSrc.includes("desk.activeDkgs >= 3") && deskSrc.includes("freshActiveDkgs >= 2"), "desk reserves 3rd DKG slot for persisted partners");
+  const portalSrc = fs.readFileSync(path.join(ROOT, "client/lib/arbiter_portal.mjs"), "utf8");
+  assert.ok(portalSrc.includes("PGP (unverified claim"), "arbiter_portal labels pgpFingerprint as unverified claim");
 });
 

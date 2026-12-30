@@ -237,6 +237,15 @@ export async function wrapChatEnvelope({ msg, fromSeedHex, toPubHex, signer }) {
   });
 }
 
+function admitPreVerifyBudget(stateHolder, keyField, maxPerMin = 300) {
+  const now = Date.now();
+  const arr = (stateHolder[keyField] ??= []).filter((t) => now - t < 60000);
+  stateHolder[keyField] = arr;
+  if (arr.length >= maxPerMin) return false;
+  arr.push(now);
+  return true;
+}
+
 function admitAuthedInnerSender(stateHolder, keyField, authedSenderRaw, maxPerSender = 24) {
   const sender = String(authedSenderRaw || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(sender)) return false;
@@ -358,6 +367,7 @@ export class TradeChatSession {
 
   async _onEnvelope(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    if (!admitPreVerifyBudget(this, "_chatPreWin", 300)) return false;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const ck = await conversationKeyFromSigner({
@@ -589,7 +599,7 @@ export class MultiRoomTradeWatcher {
 
   async _handleInboxEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
-    if ((this._activeInboxDecrypts || 0) >= 8) return false;
+    if ((this._activeInboxDecrypts || 0) >= 8 || !admitPreVerifyBudget(this, "_inboxPreWin", 300)) return false;
     this._activeInboxDecrypts = (this._activeInboxDecrypts || 0) + 1;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
@@ -610,6 +620,7 @@ export class MultiRoomTradeWatcher {
 
   async _handleRoomEvent(rec, ev) {
     if (!rec || !ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
+    if (!admitPreVerifyBudget(this, "_roomPreWin", 300)) return false;
     try {
       if (!(await verifyNostrEvent(ev, this.signer))) return false;
       const ck = await conversationKeyFromSigner({

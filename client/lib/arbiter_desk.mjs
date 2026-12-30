@@ -1447,41 +1447,42 @@ export async function mountArbiterDesk({
     const tradeId = String((msg && msg.trade_id) || "").trim();
     if (!tradeId || tradeId.length > 96 || desk.trades.has(tradeId) || desk.inflightInvites.has(tradeId)) return;
     if (!msg.contract || !msg.contractSignatures) return;
-    if (desk.activeDkgs >= 4) return;
+    if (desk.activeDkgs >= 3 || (desk.verifyingInvites || 0) >= 4) return;
     const nowAdm = Date.now();
     desk.globalInviteTimes = (desk.globalInviteTimes || []).filter((t) => nowAdm - t < 60000);
     if (desk.globalInviteTimes.length >= 16) return;
     const sender = String((ev && ev.pubkey) || "").toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(sender)) return;
-    const nowPre = Date.now();
-    for (const [k, rec] of desk.senderInviteCounts.entries()) {
-      if (nowPre - rec.ts > 600000) desk.senderInviteCounts.delete(k);
-    }
-    const senderKey = `sender:${sender}`;
-    const senderRec = desk.senderInviteCounts.get(senderKey);
-    if (senderRec && senderRec.count >= 4) return;
-    if (!senderRec && desk.senderInviteCounts.size >= 512) {
-      const oldestKey = desk.senderInviteCounts.keys().next().value;
-      if (oldestKey !== undefined) desk.senderInviteCounts.delete(oldestKey);
-    }
-    desk.senderInviteCounts.set(senderKey, {
-      count: senderRec ? senderRec.count + 1 : 1,
-      ts: senderRec ? senderRec.ts : nowPre
-    });
+    desk.verifyingInvites = (desk.verifyingInvites || 0) + 1;
     let check;
     try {
       check = await verifyAnyTradeContract({ contract: msg.contract, signatures: msg.contractSignatures, signer: signerCall });
     } catch (_) {
       return;
+    } finally {
+      desk.verifyingInvites = Math.max(0, (desk.verifyingInvites || 1) - 1);
     }
+    const isPersistedPartner = [...desk.trades.values()].some(
+      (t) => t?.persisted === true && (
+        t.contract?.buyerNostrPub === check.contract.buyerNostrPub
+        || t.contract?.sellerNostrPub === check.contract.buyerNostrPub
+        || t.contract?.buyerNostrPub === check.contract.sellerNostrPub
+        || t.contract?.sellerNostrPub === check.contract.sellerNostrPub
+      )
+    );
     const partyBusy = (desk.partyActiveDkgs ??= new Map());
     if ((partyBusy.get(check.contract.buyerNostrPub) || 0) >= 1 || (partyBusy.get(check.contract.sellerNostrPub) || 0) >= 1) {
       return;
     }
     const nowSlot = Date.now();
     desk.freshInviteTimes = (desk.freshInviteTimes || []).filter((t) => nowSlot - t < 60000);
-    if (desk.activeDkgs >= 2 || desk.freshInviteTimes.length >= 4 || desk.inflightInvites.has(tradeId)) return;
-    desk.freshInviteTimes.push(nowSlot);
+    const freshActiveDkgs = desk.freshActiveDkgs || 0;
+    if (desk.activeDkgs >= 3 || desk.inflightInvites.has(tradeId)) return;
+    if (!isPersistedPartner && (freshActiveDkgs >= 2 || desk.freshInviteTimes.length >= 4)) return;
+    if (!isPersistedPartner) {
+      desk.freshActiveDkgs = freshActiveDkgs + 1;
+      desk.freshInviteTimes.push(nowSlot);
+    }
     partyBusy.set(check.contract.buyerNostrPub, (partyBusy.get(check.contract.buyerNostrPub) || 0) + 1);
     partyBusy.set(check.contract.sellerNostrPub, (partyBusy.get(check.contract.sellerNostrPub) || 0) + 1);
     desk.inflightInvites.add(tradeId);
@@ -1607,6 +1608,7 @@ export async function mountArbiterDesk({
     } finally {
       desk.inflightInvites.delete(tradeId);
       desk.activeDkgs = Math.max(0, desk.activeDkgs - 1);
+      if (!isPersistedPartner) desk.freshActiveDkgs = Math.max(0, (desk.freshActiveDkgs || 1) - 1);
       for (const pk of [check.contract.buyerNostrPub, check.contract.sellerNostrPub]) {
         const rem = (partyBusy.get(pk) || 1) - 1;
         if (rem <= 0) partyBusy.delete(pk); else partyBusy.set(pk, rem);
@@ -1630,6 +1632,10 @@ export async function mountArbiterDesk({
   async function onEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
     if ((desk.activeEventVerifies || 0) >= 8) return false;
+    const nowPreEv = Date.now();
+    desk.evPreVerifyTimes = (desk.evPreVerifyTimes || []).filter((t) => nowPreEv - t < 60000);
+    if (desk.evPreVerifyTimes.length >= 300) return false;
+    desk.evPreVerifyTimes.push(nowPreEv);
     desk.activeEventVerifies = (desk.activeEventVerifies || 0) + 1;
     try {
       if (!(await checkEvent(ev))) return false;

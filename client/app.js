@@ -1272,11 +1272,16 @@ async function refreshPeerReputations(extraPubkeys = []) {
       .slice(0, 250);
     if (!cachedReceipts.length) return;
     if (!makerDeskMod) makerDeskMod = await import("./lib/maker_desk.mjs");
+    const persistentRepDedupState = (globalThis.__msoukRepDedupState ??= {
+      settledByTxid: new Map(),
+      globalSeenContracts: new Map()
+    });
     const { reputations } = await makerDeskMod.refreshVerifiedReputationMap({
       pubkeys: [...targets],
       receiptEvents: cachedReceipts,
       lookupNodes,
       proofCache: confirmedFeeProofCache,
+      dedupState: persistentRepDedupState,
       verifyEvent: verifyNostrEvent,
       signer: ceremonySigner
     });
@@ -4355,7 +4360,6 @@ async function handleIncomingMakerProposal(packet) {
   if (!/^[0-9a-f]{64}$/.test(claimedSender) || claimedSender === nostrIdentityPubHex.toLowerCase()) return;
   const nowSec = Math.floor(Date.now() / 1000);
   let earlyPendingCount = 0;
-  let claimedSenderPending = 0;
   for (const [k, existing] of openTrades.entries()) {
     if (existing.awaitingMakerAccept || existing.state === "AWAITING_MAKER_DECISION") {
       const exp = Number(existing.requestExpiresAtUnix || (Number(existing.createdAtUnix || 0) + 3600));
@@ -4364,12 +4368,10 @@ async function handleIncomingMakerProposal(packet) {
         await journal.clearTrade(k);
       } else {
         earlyPendingCount += 1;
-        if (existing.counterpartyPubHex === claimedSender) claimedSenderPending += 1;
       }
     }
   }
-  if (openTrades.size >= 24 && claimedSenderPending === 0) return;
-  if (earlyPendingCount >= 12 && claimedSenderPending === 0) return;
+  if (openTrades.size >= 24 || earlyPendingCount >= 12) return;
 
   if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
   const { core, verifiedBucket } = await arbiterDeskMod.verifyContractProposal({

@@ -37,3 +37,8 @@ Do not post live cryptographic, key-extraction, or XSS exploits in public issues
 ## Rust Dependency Pinning (`Cargo.lock` Boundary)
 
 - `rust-signer` pins `monero-oxide` by exact Git commit revision and `modular-frost` to `=0.11.1` with committed `Cargo.lock` verification. Transitive `crypto-bigint 0.5.x` (required by `dalek-ff-group 0.5`) remains on the `0.5` line until upstream `dalek-ff-group` / `k256` completes migration to `crypto-bigint 0.7+`.
+
+## Settlement Receipt Privacy & Subaddress Hygiene
+
+- Normal `receiptVersion: 2` settlement and review receipts (`kind 38385`) omit both the trade contract and `principalAtomic`, deriving settled trade counts and capped volume (`<= 10,000 XMR` per settlement transaction, `>= 0.01 XMR` protocol fee floor) from confirmed on-chain fee outputs (`VERIFY_FEE_OUTPUT`) and zero-knowledge claim proofs. Reputation verifiers reject any receipt carrying a `contract` field unless a cryptographically verified Slot #3 `ArbiterRuling` signature attests a disputed trade.
+- **Modified-client counterparty boundary:** Both parties in a trade hold the co-signed `TradeContract`, which contains the buyer's payout address, the seller's refund address, and the trade amount. A counterparty running a modified client could publish that co-signed contract to a public relay even on a non-disputed trade. Always use a fresh Monero subaddress for every trade so one counterparty can never link your payout or refund address across other trades.

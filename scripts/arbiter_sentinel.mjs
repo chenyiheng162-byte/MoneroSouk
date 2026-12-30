@@ -195,7 +195,12 @@ export async function startArbiterSentinel({
 
   function admitPreVerifyAttempt(senderPub) {
     if (!/^[0-9a-f]{64}$/.test(senderPub)) return false;
-    return activeVerifies < 8;
+    if (activeVerifies >= 8) return false;
+    const now = Date.now();
+    globalVerifyTimes = globalVerifyTimes.filter((t) => now - t < 60000);
+    if (globalVerifyTimes.length >= 300) return false;
+    globalVerifyTimes.push(now);
+    return true;
   }
   function admitAuthedSentinelSender(innerPub, maxPerMin = 16) {
     const pk = String(innerPub || "").toLowerCase();

@@ -558,6 +558,43 @@ export async function findFeeTxKeyHex({
 
 export const MIN_SETTLED_PRINCIPAL_ATOMIC = 1_000_000_000n;
 export const MIN_SETTLED_FEE_ATOMIC = 10_000_000n;
+export const MAX_SETTLED_PRINCIPAL_ATOMIC = BigInt(MAX_PROTOCOL_TRADE_XMR) * 1_000_000_000_000n;
+
+async function verifyDisputedReceiptContract({ body, digestHex, buyerPub, sellerPub, signer }) {
+  if (
+    body?.disputed !== true
+    || !body.arbiterRuling || typeof body.arbiterRuling !== "object"
+    || !body.contract || typeof body.contract !== "object"
+  ) {
+    return null;
+  }
+  try {
+    const { verifyArbiterRuling } = await import("./arbiter_desk.mjs");
+    const canonContract = canonicalAnyTradeContract(body.contract);
+    const calcDigest = await anyTradeContractDigestHex(canonContract);
+    if (
+      calcDigest !== digestHex
+      || canonContract.buyerNostrPub !== buyerPub
+      || canonContract.sellerNostrPub !== sellerPub
+      || canonContract.arbiterNostrPub === buyerPub
+      || canonContract.arbiterNostrPub === sellerPub
+    ) {
+      return null;
+    }
+    await verifyArbiterRuling({
+      ruling: body.arbiterRuling,
+      contract: canonContract,
+      contractDigestHex: digestHex,
+      groupPubHex: null,
+      depositAddress: null,
+      depositInputsHex: null,
+      signer
+    });
+    return canonContract;
+  } catch {
+    return null;
+  }
+}
 const MIN_RECEIPT_EPOCH_SEC = 1_700_000_000;
 const MAX_RECEIPT_FUTURE_SKEW_SEC = 300;
 const MAX_RECEIPT_PREBLOCK_SKEW_SEC = 600;
@@ -620,15 +657,18 @@ export async function verifyFeeProofsForReceipts({
       continue;
     }
 
+    const hasEmbeddedContract = body.contract != null;
+    if (hasEmbeddedContract && !(body.disputed === true && body.arbiterRuling && typeof body.arbiterRuling === "object" && typeof body.contract === "object")) {
+      continue;
+    }
     const rVer = Number(body.receiptVersion || 1);
     let minRequiredFee = MIN_SETTLED_FEE_ATOMIC;
     if (rVer >= 2) {
       if (body.principalAtomic != null) continue;
-      if (body.contract && !(body.disputed === true && body.arbiterRuling)) continue;
     } else {
       if (!/^\d{1,20}$/.test(String(body.principalAtomic || ""))) continue;
       const legacyPrincipal = BigInt(body.principalAtomic);
-      if (legacyPrincipal < MIN_SETTLED_PRINCIPAL_ATOMIC) continue;
+      if (legacyPrincipal < MIN_SETTLED_PRINCIPAL_ATOMIC || legacyPrincipal > MAX_SETTLED_PRINCIPAL_ATOMIC) continue;
       const calcFee = (legacyPrincipal * PROTOCOL_FEE_BPS) / 10_000n;
       if (calcFee < MIN_SETTLED_FEE_ATOMIC) continue;
       minRequiredFee = calcFee;
@@ -643,6 +683,10 @@ export async function verifyFeeProofsForReceipts({
     if (!bOk || !bOk.valid) continue;
     const sOk = await signer("BIP340_VERIFY", { pubHex: sellerPub, msgHex: digestHex, sigHex: sellerSig });
     if (!sOk || !sOk.valid) continue;
+    if (hasEmbeddedContract) {
+      const attestedContract = await verifyDisputedReceiptContract({ body, digestHex, buyerPub, sellerPub, signer });
+      if (!attestedContract) continue;
+    }
 
     const pairKey = buyerPub < sellerPub ? `${buyerPub}:${sellerPub}` : `${sellerPub}:${buyerPub}`;
     let q = pairQueues.get(pairKey);
@@ -849,27 +893,46 @@ export async function evaluateFeeAnchoredReputation({
     }
     const feePaid = BigInt(proof.feeAmountAtomic || "0");
     if (feePaid < MIN_SETTLED_FEE_ATOMIC) continue;
-    const chainAnchoredPrincipal = (feePaid * 10_000n) / PROTOCOL_FEE_BPS;
-    const rVer = Number(body.receiptVersion || 1);
-    let principal;
-    if (rVer >= 2) {
-      if (body.principalAtomic != null) continue;
-      if (body.contract && !(body.disputed === true && body.arbiterRuling)) continue;
-      principal = chainAnchoredPrincipal;
-    } else {
-      if (!/^\d{1,20}$/.test(String(body.principalAtomic || ""))) continue;
-      const legacyPrincipal = BigInt(body.principalAtomic);
-      const minFee = (legacyPrincipal * PROTOCOL_FEE_BPS) / 10_000n;
-      if (legacyPrincipal < MIN_SETTLED_PRINCIPAL_ATOMIC || minFee < MIN_SETTLED_FEE_ATOMIC || feePaid < minFee) {
-        continue;
-      }
-      principal = legacyPrincipal <= chainAnchoredPrincipal ? legacyPrincipal : chainAnchoredPrincipal;
-    }
+    const rawAnchoredPrincipal = (feePaid * 10_000n) / PROTOCOL_FEE_BPS;
+    const chainAnchoredPrincipal = rawAnchoredPrincipal > MAX_SETTLED_PRINCIPAL_ATOMIC
+      ? MAX_SETTLED_PRINCIPAL_ATOMIC
+      : rawAnchoredPrincipal;
 
     const bOk = await signer("BIP340_VERIFY", { pubHex: buyerPub, msgHex: digestHex, sigHex: buyerSig });
     if (!bOk || !bOk.valid) continue;
     const sOk = await signer("BIP340_VERIFY", { pubHex: sellerPub, msgHex: digestHex, sigHex: sellerSig });
     if (!sOk || !sOk.valid) continue;
+
+    let attestedDisputeContract = null;
+    if (body.contract != null) {
+      attestedDisputeContract = await verifyDisputedReceiptContract({ body, digestHex, buyerPub, sellerPub, signer });
+      if (!attestedDisputeContract) continue;
+    }
+    const rulingAttested = Boolean(attestedDisputeContract);
+
+    const rVer = Number(body.receiptVersion || 1);
+    let principal;
+    if (rVer >= 2) {
+      if (body.principalAtomic != null) continue;
+      principal = chainAnchoredPrincipal;
+      if (attestedDisputeContract) {
+        const contractAmt = BigInt(attestedDisputeContract.amountAtomic);
+        if (contractAmt < principal) principal = contractAmt;
+      }
+    } else {
+      if (!/^\d{1,20}$/.test(String(body.principalAtomic || ""))) continue;
+      const legacyPrincipal = BigInt(body.principalAtomic);
+      const minFee = (legacyPrincipal * PROTOCOL_FEE_BPS) / 10_000n;
+      if (
+        legacyPrincipal < MIN_SETTLED_PRINCIPAL_ATOMIC
+        || legacyPrincipal > MAX_SETTLED_PRINCIPAL_ATOMIC
+        || minFee < MIN_SETTLED_FEE_ATOMIC
+        || feePaid < minFee
+      ) {
+        continue;
+      }
+      principal = legacyPrincipal <= chainAnchoredPrincipal ? legacyPrincipal : chainAnchoredPrincipal;
+    }
 
     const rawCur = typeof body.currency === "string" ? body.currency.trim().toUpperCase() : "";
     const currency = /^[A-Z0-9]{2,12}$/.test(rawCur) ? rawCur : null;
@@ -905,41 +968,6 @@ export async function evaluateFeeAnchoredReputation({
       if (!__claimOk) continue;
     }
     const disputedAuthors = new Set(body.disputed === true ? [authorPub] : []);
-    let rulingAttested = false;
-    if (
-      body.disputed === true
-      && body.arbiterRuling && typeof body.arbiterRuling === "object"
-      && body.contract && typeof body.contract === "object"
-    ) {
-      try {
-        const [{ canonicalAnyTradeContract, anyTradeContractDigestHex }, { verifyArbiterRuling }] = await Promise.all([
-          import("./protocol.mjs"),
-          import("./arbiter_desk.mjs")
-        ]);
-        const canonContract = canonicalAnyTradeContract(body.contract);
-        const calcDigest = await anyTradeContractDigestHex(canonContract);
-        if (
-          calcDigest === digestHex
-          && canonContract.buyerNostrPub === buyerPub
-          && canonContract.sellerNostrPub === sellerPub
-          && canonContract.arbiterNostrPub !== buyerPub
-          && canonContract.arbiterNostrPub !== sellerPub
-        ) {
-          await verifyArbiterRuling({
-            ruling: body.arbiterRuling,
-            contract: canonContract,
-            contractDigestHex: digestHex,
-            groupPubHex: null,
-            depositAddress: null,
-            depositInputsHex: null,
-            signer
-          });
-          rulingAttested = true;
-        }
-      } catch (_) {
-        rulingAttested = false;
-      }
-    }
 
     if (!settledByTxid.has(txid)) {
       globalSeenContracts.set(digestHex, txid);
@@ -1112,6 +1140,7 @@ export async function refreshVerifiedReputationMap({
   receiptEvents = [],
   lookupNodes = [],
   proofCache = new Map(),
+  dedupState: externalDedupState = null,
   verifyEvent = null,
   signer = null,
   fetchImpl = globalThis.fetch,
@@ -1131,10 +1160,23 @@ export async function refreshVerifiedReputationMap({
     nowSec,
     timeoutMs
   });
-  const dedupState = {
-    settledByTxid: new Map(),
-    globalSeenContracts: new Map()
-  };
+  const dedupState = (
+    externalDedupState
+    && externalDedupState.settledByTxid instanceof Map
+    && externalDedupState.globalSeenContracts instanceof Map
+  )
+    ? externalDedupState
+    : { settledByTxid: new Map(), globalSeenContracts: new Map() };
+  while (dedupState.settledByTxid.size > 2048) {
+    const oldestTx = dedupState.settledByTxid.keys().next().value;
+    if (oldestTx === undefined) break;
+    dedupState.settledByTxid.delete(oldestTx);
+  }
+  while (dedupState.globalSeenContracts.size > 2048) {
+    const oldestDig = dedupState.globalSeenContracts.keys().next().value;
+    if (oldestDig === undefined) break;
+    dedupState.globalSeenContracts.delete(oldestDig);
+  }
   const reputations = new Map();
   for (const rawPub of pubkeys || []) {
     const pub = String(rawPub || "").toLowerCase();
