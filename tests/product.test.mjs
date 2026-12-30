@@ -6642,3 +6642,72 @@ test("CLI post validates numeric options before contacting relays", () => {
   }
   assert.doesNotMatch(post, /parse\(\)\.ok\(\).*unwrap_or/);
 });
+
+test("Buyer may open a dispute once the funds arrival window elapses in FIAT_MARKED_SENT with no seller receipt (seller-silence deadlock)", async () => {
+  const {
+    activateTwoStagePaymentWindow,
+    markPaymentSentAndLockCancel,
+    markFiatReceivedStartHold,
+    cancelExpiredUnpaidTrade,
+    evaluateHoldAndDisputeGate
+  } = await import("../client/lib/protocol.mjs");
+  const DAY = 86400;
+  const t0 = 1_800_000_000;
+
+  // Buyer's view, SEPA Instant rail: arrival window 1h, clawback hold 4d.
+  const trade = activateTwoStagePaymentWindow({ state: "AWAITING_ONCHAIN_DEPOSIT", ceremony: { roleIndex: 1 } }, t0, "SEPA_INSTANT");
+  markPaymentSentAndLockCancel(trade, t0 + 600, "bank-ref-123", "BUYER");
+  assert.equal(trade.state, "FIAT_MARKED_SENT");
+  assert.equal(trade.arrivalDeadlineUnix, t0 + 3600);
+
+  // Before the arrival window elapses nothing changes for the buyer.
+  const before = evaluateHoldAndDisputeGate(trade, t0 + 3599);
+  assert.equal(before.fundsReceived, false);
+  assert.equal(before.buyerSilenceEscalation, false);
+  assert.equal(before.buyerCanOpenNonReleaseDispute, false);
+
+  // At the deadline itself the seller can still confirm receipt, so the buyer still waits.
+  const atDeadline = evaluateHoldAndDisputeGate(trade, t0 + 3600);
+  assert.equal(atDeadline.buyerCanOpenNonReleaseDispute, false);
+
+  // The locks that make the escalation necessary: cancel is locked, the buyer cannot
+  // self-attest receipt, and after the deadline even a returning seller cannot start the
+  // hold clock. Without this gate the trade would have no exit for the buyer at all.
+  assert.throws(() => cancelExpiredUnpaidTrade(trade, t0 + 3601), /CANCEL_LOCKED_FIAT_SENT/);
+  assert.throws(() => markFiatReceivedStartHold({ ...trade }, t0 + 3601, "BUYER"), /ONLY_SELLER_CAN_CONFIRM_FUNDS_RECEIVED/);
+  assert.throws(() => markFiatReceivedStartHold({ ...trade }, t0 + 3601, "SELLER"), /FUNDS_ARRIVAL_WINDOW_EXPIRED/);
+
+  // One second past the window with no seller confirmation: the buyer may escalate.
+  const after = evaluateHoldAndDisputeGate(trade, t0 + 3601);
+  assert.equal(after.fundsReceived, false);
+  assert.equal(after.timer1RemainingSec, 0);
+  assert.equal(after.buyerSilenceEscalation, true);
+  assert.equal(after.buyerCanOpenNonReleaseDispute, true);
+
+  // Still true much later, and the seller-side fields are untouched.
+  const later = evaluateHoldAndDisputeGate(trade, t0 + 30 * DAY);
+  assert.equal(later.buyerCanOpenNonReleaseDispute, true);
+  assert.equal(later.sellerCanRelease, true);
+  assert.equal(later.holdActive, false);
+
+  // The escalation is scoped to FIAT_MARKED_SENT: an unfunded-payment trade that merely
+  // passed its payment deadline keeps the existing expire-and-refund path instead.
+  const unpaid = activateTwoStagePaymentWindow({ state: "AWAITING_ONCHAIN_DEPOSIT", ceremony: { roleIndex: 1 } }, t0, "SEPA_INSTANT");
+  const unpaidGate = evaluateHoldAndDisputeGate(unpaid, t0 + 3601);
+  assert.equal(unpaidGate.buyerSilenceEscalation, false);
+  assert.equal(unpaidGate.buyerCanOpenNonReleaseDispute, false);
+
+  // The seller-acted path is unchanged: receipt inside the window starts the 4d hold.
+  const acted = activateTwoStagePaymentWindow({ state: "AWAITING_ONCHAIN_DEPOSIT", ceremony: { roleIndex: 1 } }, t0, "SEPA_INSTANT");
+  markPaymentSentAndLockCancel(acted, t0 + 600, "ref", "BUYER");
+  markFiatReceivedStartHold(acted, t0 + 1200, "SELLER", { nameMatchConfirmed: true });
+  assert.equal(evaluateHoldAndDisputeGate(acted, t0 + 1200 + 4 * DAY - 1).buyerCanOpenNonReleaseDispute, false);
+  assert.equal(evaluateHoldAndDisputeGate(acted, t0 + 1200 + 4 * DAY + 1).buyerCanOpenNonReleaseDispute, true);
+  assert.equal(evaluateHoldAndDisputeGate(acted, t0 + 1200 + 86400).buyerSilenceEscalation, false);
+
+  // The UI wires the new field: the room timer and the dispute alert both name the arrival window.
+  const appSrc = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  assert.ok(appSrc.includes("gate.buyerSilenceEscalation"));
+  assert.match(appSrc, /Funds arrival window elapsed with no seller confirmation/);
+  assert.match(appSrc, /funds arrival window elapses with no seller confirmation/);
+});

@@ -1091,6 +1091,14 @@ export function evaluateHoldAndDisputeGate(tradeRecord, nowUnixSec = Math.floor(
   const timer2RemainingSec = holdRelease != null ? Math.max(0, holdRelease - now) : null;
   const holdActive = timer2RemainingSec != null && timer2RemainingSec > 0;
   const fundsReceived = tradeRecord.fiatReceivedAtUnix != null;
+  // Seller silence: once the buyer has marked fiat sent and the funds arrival window has
+  // elapsed with no seller receipt confirmation, the buyer may escalate to the arbiter.
+  // Without this, a seller who never confirms receipt leaves the trade with no exit:
+  // cancel is locked, only the seller can release, and the hold clock never starts.
+  const arrivalElapsed = arrivalDeadline > 0 && now > arrivalDeadline;
+  const buyerSilenceEscalation = !fundsReceived
+    && tradeRecord.state === "FIAT_MARKED_SENT"
+    && arrivalElapsed;
   return {
     fundsReceived,
     timer1RemainingSec,
@@ -1099,7 +1107,8 @@ export function evaluateHoldAndDisputeGate(tradeRecord, nowUnixSec = Math.floor(
     sellerCanRelease: fundsReceived || tradeRecord.state === "FIAT_MARKED_SENT",
     sellerEarlyTrustWarning: holdActive,
     buyerInformedSellerAdvisedToHold: holdActive,
-    buyerCanOpenNonReleaseDispute: fundsReceived ? !holdActive : false
+    buyerCanOpenNonReleaseDispute: fundsReceived ? !holdActive : buyerSilenceEscalation,
+    buyerSilenceEscalation
   };
 }
 

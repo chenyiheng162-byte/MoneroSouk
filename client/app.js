@@ -2344,7 +2344,9 @@ function updateLiveRoomTimers(rec = activeTrade) {
     const gate = evaluateHoldAndDisputeGate(rec, nowSec);
     const tBox = $("room-timer-box");
     let label;
-    if (!gate.fundsReceived) {
+    if (!gate.fundsReceived && gate.buyerSilenceEscalation) {
+      label = "Funds arrival window elapsed with no seller confirmation. You may open a dispute.";
+    } else if (!gate.fundsReceived) {
       label = `Timer 1 (Funds Arrival Window): ${formatCountdown(gate.timer1RemainingSec)} remaining for seller to receive funds.`;
     } else if (gate.holdActive) {
       label = `Timer 2 (4-Day Hold Window): ${formatCountdown(gate.timer2RemainingSec)} remaining before hold ends.`;
@@ -2966,7 +2968,7 @@ $("btn-dispute").onclick = async () => {
   if (isBuyer) {
     const gate = evaluateHoldAndDisputeGate(activeTrade, Math.floor(Date.now() / 1000));
     if (!gate.buyerCanOpenNonReleaseDispute) {
-      return alert("Disputes unlock after the 4-day hold timer finishes.");
+      return alert("Disputes unlock once the seller confirms funds received and the 4-day hold ends, or once the funds arrival window elapses with no seller confirmation.");
     }
   }
   try {
