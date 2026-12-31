@@ -188,7 +188,7 @@ export function buildNip69OrderTemplate({
       minAccountAgeDays: Math.max(0, Number(minAccountAgeDays || 0)),
       operatingHours: String(operatingHours || "Always available").slice(0, 80),
       timezone: String(timezone || "UTC").slice(0, 40),
-      offerLifespanSec: Math.max(300, Number(offerLifespanSec || 604800)),
+      offerLifespanSec: Math.min(2592000, Math.max(300, Number(offerLifespanSec || 604800))),
       arbiterPubHex: String(arbiterPubHex || "").toLowerCase(),
       status: String(status || "pending"),
       clientVersion: String(clientVersion || "0.3.0-beta.3").slice(0, 32),

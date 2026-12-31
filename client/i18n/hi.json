@@ -236,6 +236,8 @@
   "shelf_payments": "भुगतान विधियां और वॉलेट",
   "side_buy": "मोनेरो खरीदें",
   "side_sell": "मोनेरो बेचें",
+  "status_declined": "अस्वीकृत",
+  "status_expired": "समाप्त",
   "status_offline": "ऑफ़लाइन",
   "status_online": "कनेक्टेड",
   "tab_make": "ऑफ़र पोस्ट करें",

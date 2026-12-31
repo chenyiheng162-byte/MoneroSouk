@@ -656,7 +656,8 @@ export async function completeAndRunLiveDkg({
   signer,
   relays = [],
   transport = null,
-  journal = null
+  journal = null,
+  onContractAccepted = null
 }) {
   if (!activeTrade || !packet || typeof packet !== "object") throw new Error("BAD_HANDSHAKE_PACKET");
   if (typeof signDigest !== "function") throw new Error("SIGN_DIGEST_REQUIRED");
@@ -794,6 +795,7 @@ export async function completeAndRunLiveDkg({
   activeTrade.contractSignatures = signatures;
   activeTrade.contractDigestHex = verified.digestHex;
   activeTrade.outboundPacket = { format: CONTRACT_SIGNED_FORMAT, contract: verified.contract, signatures };
+  if (typeof onContractAccepted === "function") { try { onContractAccepted(activeTrade); } catch (_) {} }
 
   if (!transport && !relays.length) throw new Error("NO_RELAYS_CONFIGURED");
   const client = transport || new NostrRelayClient({ relays });
@@ -982,8 +984,9 @@ export async function runRelease({ activeTrade, signer, relays = [], onPayoutRev
         }
         const nowCancelSec = Math.floor(Date.now() / 1000);
         const payDeadline = Number(activeTrade.arrivalDeadlineUnix ?? activeTrade.paymentDeadlineUnix ?? 0);
-        const expiredUnpaid = st === "DEPOSIT_LOCKED_10_CONFS" && payDeadline > 0 && nowCancelSec > payDeadline;
-        if (st !== "EXPIRED_UNPAID_CANCELABLE" && st !== "MUTUAL_REFUND_READY" && !expiredUnpaid) {
+        const expiredUnpaid = (st === "DEPOSIT_LOCKED_10_CONFS" || st === "EXPIRED_REFUND_UNLOCKED" || st === "EXPIRED_UNPAID_CANCELABLE")
+          && payDeadline > 0 && nowCancelSec > payDeadline;
+        if (st !== "EXPIRED_UNPAID_CANCELABLE" && st !== "EXPIRED_REFUND_UNLOCKED" && st !== "MUTUAL_REFUND_READY" && !expiredUnpaid) {
           throw new Error("CANCEL_REFUND_WINDOW_ACTIVE");
         }
         plan = { ...escrow.plans.preFiatCancel, coalition: [ceremony.roleIndex, 3] };
@@ -1632,9 +1635,17 @@ export async function mountArbiterDesk({
   async function onEvent(ev) {
     if (!ev || ev.kind !== 1059 || typeof ev.content !== "string" || ev.content.length > 131072) return false;
     if ((desk.activeEventVerifies || 0) >= 8) return false;
+    const outerSender = String(ev.pubkey || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(outerSender)) return false;
     const nowPreEv = Date.now();
     desk.evPreVerifyTimes = (desk.evPreVerifyTimes || []).filter((t) => nowPreEv - t < 60000);
-    if (desk.evPreVerifyTimes.length >= 300) return false;
+    if (desk.evPreVerifyTimes.length >= 600) return false;
+    const preMap = (desk.evPreBySender ??= new Map());
+    for (const [k, r] of preMap.entries()) { if (nowPreEv - r.ts >= 60000) preMap.delete(k); }
+    const preCur = preMap.get(outerSender);
+    if (preCur && preCur.count >= 60) return false;
+    if (!preCur && preMap.size >= 512) preMap.delete(preMap.keys().next().value);
+    preMap.set(outerSender, { count: preCur ? preCur.count + 1 : 1, ts: preCur ? preCur.ts : nowPreEv });
     desk.evPreVerifyTimes.push(nowPreEv);
     desk.activeEventVerifies = (desk.activeEventVerifies || 0) + 1;
     try {

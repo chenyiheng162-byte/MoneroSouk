@@ -236,6 +236,8 @@
   "shelf_payments": "決済手段とウォレット",
   "side_buy": "Monero を買う",
   "side_sell": "Monero を売る",
+  "status_declined": "辞退済み",
+  "status_expired": "期限切れ",
   "status_offline": "オフライン",
   "status_online": "接続済み",
   "tab_make": "オファーを投稿",

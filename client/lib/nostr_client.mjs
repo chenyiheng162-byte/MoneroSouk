@@ -11,6 +11,7 @@ import { canonicalRailMatchKey } from "./receipt.mjs";
 export const OFFER_NAMESPACE = "monerosouk-v1";
 export const KIND_RESTING_OFFER = 30078;
 export const KIND_P2P_ORDER = 38383;
+export const MAX_OFFER_LIFESPAN_SEC = 30 * 86400;
 export const KIND_ARBITER_PROFILE = 30078;
 export const KIND_TRADE_INTENT = 21059;
 export const KIND_MAKER_ACCEPT = 21060;
@@ -148,6 +149,13 @@ export function parseNip69OrderEvent(ev) {
     minAccountAgeDays: Math.max(0, Number(body.minAccountAgeDays || 0)),
     operatingHours: String(body.operatingHours || "Always available"),
     timezone: String(body.timezone || "UTC"),
+    offerLifespanSec: Number.isFinite(Number(body.offerLifespanSec)) && Number(body.offerLifespanSec) > 0
+      ? Math.min(MAX_OFFER_LIFESPAN_SEC, Math.max(60, Math.round(Number(body.offerLifespanSec))))
+      : MAX_OFFER_LIFESPAN_SEC,
+    expirationUnix: (() => {
+      const expTag = Number(tag("expiration") || body.expiresAt || 0);
+      return Number.isFinite(expTag) && expTag > 0 ? expTag : null;
+    })(),
     makerHumanName: pubkey ? formatAnonNym(pubkey).humanName : "Anon Trader 00",
     arbiterPubHex: DEFAULT_SENTINEL_PUBKEY,
     clientVersion: String(body.clientVersion ?? tag("ver") ?? ""),
@@ -358,7 +366,23 @@ function extractRawOfferSlot(ev) {
   return { key: `${parsed.pubkey || pub}:${parsed.offerId}`, ts: Number(parsed.createdAt || ts), tombstone: false };
 }
 
-export function mergeOfferBook(events, limit = 50) {
+export function isOfferExpired(offer, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!offer) return true;
+  const now = Number(nowSec || 0);
+  if (!(now > 0)) return false;
+  if (offer.expirationUnix != null && Number(offer.expirationUnix) > 0 && now >= Number(offer.expirationUnix)) {
+    return true;
+  }
+  const created = Number(offer.createdAt || 0);
+  if (created > 0) {
+    const life = Number.isFinite(Number(offer.offerLifespanSec)) && Number(offer.offerLifespanSec) > 0
+      ? Math.min(MAX_OFFER_LIFESPAN_SEC, Number(offer.offerLifespanSec))
+      : MAX_OFFER_LIFESPAN_SEC;
+    if (now > created + life) return true;
+  }
+  return false;
+}
+export function mergeOfferBook(events, limit = 50, { nowSec = Math.floor(Date.now() / 1000) } = {}) {
   const newestRaw = new Map();
   for (const ev of events || []) {
     const slot = extractRawOfferSlot(ev);
@@ -372,7 +396,7 @@ export function mergeOfferBook(events, limit = 50) {
   for (const { tombstone, ev } of newestRaw.values()) {
     if (tombstone) continue;
     const offer = parseOfferEvent(ev);
-    if (offer) active.push(offer);
+    if (offer && !isOfferExpired(offer, nowSec)) active.push(offer);
   }
   active.sort((a, b) => b.createdAt - a.createdAt || String(a.offerId).localeCompare(String(b.offerId)));
   const seenTerms = new Set();
@@ -390,7 +414,7 @@ export function mergeOfferBook(events, limit = 50) {
   }
   return deduped.slice(0, Math.min(Math.max(1, Number(limit || 50)), 50));
 }
-export async function mergeVerifiedOfferBook(events, { verifyEvent, limit = 50 } = {}) {
+export async function mergeVerifiedOfferBook(events, { verifyEvent, limit = 50, nowSec = Math.floor(Date.now() / 1000) } = {}) {
   if (typeof verifyEvent !== "function") throw new Error("VERIFY_EVENT_REQUIRED");
   const verified = [];
   for (const ev of events || []) {
@@ -398,7 +422,7 @@ export async function mergeVerifiedOfferBook(events, { verifyEvent, limit = 50 }
     if (!(await verifyEvent(ev))) continue;
     verified.push(ev);
   }
-  return mergeOfferBook(verified, limit);
+  return mergeOfferBook(verified, limit, { nowSec });
 }
 export function buildTradeRoomFilter({ ephemeralRoomPubHex }) {
   return {

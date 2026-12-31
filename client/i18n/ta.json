@@ -236,6 +236,8 @@
   "shelf_payments": "கட்டண முறைகள் மற்றும் வாலட்கள்",
   "side_buy": "மொனெரோ வாங்கு",
   "side_sell": "மொனெரோ விற்றுவிடு",
+  "status_declined": "நிராகரிக்கப்பட்டது",
+  "status_expired": "காலாவதியானது",
   "status_offline": "இணைப்பில்லை",
   "status_online": "இணைந்துள்ளது",
   "tab_make": "ஆஃபர் இடுகையிடு",

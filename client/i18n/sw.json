@@ -236,6 +236,8 @@
   "shelf_payments": "Njia za Malipo na Pochi",
   "side_buy": "Nunua Monero",
   "side_sell": "Uza Monero",
+  "status_declined": "Imekataliwa",
+  "status_expired": "Imeisha muda",
   "status_offline": "Nje ya mtandao",
   "status_online": "Imeunganishwa",
   "tab_make": "Weka Tangazo",

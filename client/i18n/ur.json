@@ -236,6 +236,8 @@
   "shelf_payments": "ادائیگی کے طریقے اور والیٹس",
   "side_buy": "Monero خریدیں",
   "side_sell": "Monero بیچیں",
+  "status_declined": "مسترد",
+  "status_expired": "مدت ختم",
   "status_offline": "آف لائن",
   "status_online": "منسلک",
   "tab_make": "آفر پوسٹ کریں",

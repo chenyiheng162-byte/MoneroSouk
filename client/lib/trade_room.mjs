@@ -369,7 +369,16 @@ export class TradeRoomCeremony {
     if (!env || env.kind !== KIND_GIFT_WRAP || typeof env.content !== "string" || env.content.length > 131072) return false;
     const nowEnv = Date.now();
     this._envPreWin = (this._envPreWin || []).filter((t) => nowEnv - t < 60000);
-    if (this._envPreWin.length >= 300) return false;
+    if (this._envPreWin.length >= 600) return false;
+    const outerPub = typeof env.pubkey === "string" ? env.pubkey.toLowerCase() : "";
+    if (outerPub) {
+      const sMap = (this._envPreBySender ??= new Map());
+      for (const [k, r] of sMap.entries()) { if (nowEnv - r.ts >= 60000) sMap.delete(k); }
+      const cur = sMap.get(outerPub);
+      if (cur && cur.count >= 60) return false;
+      if (!cur && sMap.size >= 512) sMap.delete(sMap.keys().next().value);
+      sMap.set(outerPub, { count: cur ? cur.count + 1 : 1, ts: cur ? cur.ts : nowEnv });
+    }
     this._envPreWin.push(nowEnv);
     if (typeof env.sig === "string" && !(this.transport && this.transport.subscriptions instanceof Map)) {
       if (!(await verifyNostrEvent(env, this.signer))) return false;

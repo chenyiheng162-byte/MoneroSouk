@@ -419,6 +419,12 @@ export async function computeCurrencyJitter({ tradeId, baseAmount, currencyMeta,
     case "SATS_10_89":
       exactAmountToSend = Number((base + (bucket * 10) / 1e8).toFixed(8));
       break;
+    case "PRECIOUS_4DEC":
+      exactAmountToSend = Number((base + bucket / 10000).toFixed(currencyMeta.decimals ?? 4));
+      break;
+    case "PRECIOUS_3DEC":
+      exactAmountToSend = Number((base + bucket / 1000).toFixed(currencyMeta.decimals ?? 3));
+      break;
     default:
       exactAmountToSend = Number((base + bucket / 100).toFixed(currencyMeta.decimals ?? 2));
   }
@@ -1100,6 +1106,10 @@ export function evaluateHoldAndDisputeGate(tradeRecord, nowUnixSec = Math.floor(
   const timer2RemainingSec = holdRelease != null ? Math.max(0, holdRelease - now) : null;
   const holdActive = timer2RemainingSec != null && timer2RemainingSec > 0;
   const fundsReceived = tradeRecord.fiatReceivedAtUnix != null;
+  const arrivalElapsed = arrivalDeadline > 0 && now > arrivalDeadline;
+  const buyerSilenceEscalation = !fundsReceived
+    && tradeRecord.state === "FIAT_MARKED_SENT"
+    && arrivalElapsed;
   return {
     fundsReceived,
     timer1RemainingSec,
@@ -1108,7 +1118,8 @@ export function evaluateHoldAndDisputeGate(tradeRecord, nowUnixSec = Math.floor(
     sellerCanRelease: fundsReceived || tradeRecord.state === "FIAT_MARKED_SENT",
     sellerEarlyTrustWarning: holdActive,
     buyerInformedSellerAdvisedToHold: holdActive,
-    buyerCanOpenNonReleaseDispute: fundsReceived ? !holdActive : false
+    buyerCanOpenNonReleaseDispute: fundsReceived ? !holdActive : buyerSilenceEscalation,
+    buyerSilenceEscalation
   };
 }
 

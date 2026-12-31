@@ -559,6 +559,8 @@ export async function findFeeTxKeyHex({
 export const MIN_SETTLED_PRINCIPAL_ATOMIC = 1_000_000_000n;
 export const MIN_SETTLED_FEE_ATOMIC = 10_000_000n;
 export const MAX_SETTLED_PRINCIPAL_ATOMIC = BigInt(MAX_PROTOCOL_TRADE_XMR) * 1_000_000_000_000n;
+export const MAX_CREDITED_SETTLED_TRADES = 10_000;
+export const MAX_CREDITED_VOLUME_ATOMIC = 1_000_000n * 1_000_000_000_000n;
 
 async function verifyDisputedReceiptContract({ body, digestHex, buyerPub, sellerPub, signer }) {
   if (
@@ -661,18 +663,10 @@ export async function verifyFeeProofsForReceipts({
     if (hasEmbeddedContract && !(body.disputed === true && body.arbiterRuling && typeof body.arbiterRuling === "object" && typeof body.contract === "object")) {
       continue;
     }
-    const rVer = Number(body.receiptVersion || 1);
-    let minRequiredFee = MIN_SETTLED_FEE_ATOMIC;
-    if (rVer >= 2) {
-      if (body.principalAtomic != null) continue;
-    } else {
-      if (!/^\d{1,20}$/.test(String(body.principalAtomic || ""))) continue;
-      const legacyPrincipal = BigInt(body.principalAtomic);
-      if (legacyPrincipal < MIN_SETTLED_PRINCIPAL_ATOMIC || legacyPrincipal > MAX_SETTLED_PRINCIPAL_ATOMIC) continue;
-      const calcFee = (legacyPrincipal * PROTOCOL_FEE_BPS) / 10_000n;
-      if (calcFee < MIN_SETTLED_FEE_ATOMIC) continue;
-      minRequiredFee = calcFee;
+    if (Number(body.receiptVersion || 0) < 2 || body.principalAtomic != null) {
+      continue;
     }
+    const minRequiredFee = MIN_SETTLED_FEE_ATOMIC;
 
     const prevAttempts = authorVerifyAttempts.get(authorPub) || 0;
     if (prevAttempts >= 64) continue;
@@ -910,28 +904,13 @@ export async function evaluateFeeAnchoredReputation({
     }
     const rulingAttested = Boolean(attestedDisputeContract);
 
-    const rVer = Number(body.receiptVersion || 1);
-    let principal;
-    if (rVer >= 2) {
-      if (body.principalAtomic != null) continue;
-      principal = chainAnchoredPrincipal;
-      if (attestedDisputeContract) {
-        const contractAmt = BigInt(attestedDisputeContract.amountAtomic);
-        if (contractAmt < principal) principal = contractAmt;
-      }
-    } else {
-      if (!/^\d{1,20}$/.test(String(body.principalAtomic || ""))) continue;
-      const legacyPrincipal = BigInt(body.principalAtomic);
-      const minFee = (legacyPrincipal * PROTOCOL_FEE_BPS) / 10_000n;
-      if (
-        legacyPrincipal < MIN_SETTLED_PRINCIPAL_ATOMIC
-        || legacyPrincipal > MAX_SETTLED_PRINCIPAL_ATOMIC
-        || minFee < MIN_SETTLED_FEE_ATOMIC
-        || feePaid < minFee
-      ) {
-        continue;
-      }
-      principal = legacyPrincipal <= chainAnchoredPrincipal ? legacyPrincipal : chainAnchoredPrincipal;
+    if (Number(body.receiptVersion || 0) < 2 || body.principalAtomic != null) {
+      continue;
+    }
+    let principal = chainAnchoredPrincipal;
+    if (attestedDisputeContract) {
+      const contractAmt = BigInt(attestedDisputeContract.amountAtomic);
+      if (contractAmt < principal) principal = contractAmt;
     }
 
     const rawCur = typeof body.currency === "string" ? body.currency.trim().toUpperCase() : "";
@@ -969,6 +948,9 @@ export async function evaluateFeeAnchoredReputation({
     }
     const disputedAuthors = new Set(body.disputed === true ? [authorPub] : []);
 
+    // Invariant: dedupState persists across refreshes on globalThis. Only write to
+    // globalSeenContracts and settledByTxid after all event, contract, ruling, and
+    // on-chain fee/claim-proof checks have succeeded above.
     if (!settledByTxid.has(txid)) {
       globalSeenContracts.set(digestHex, txid);
       settledByTxid.set(txid, {
@@ -1064,6 +1046,7 @@ export async function evaluateFeeAnchoredReputation({
 
   for (const t of settledByTxid.values()) {
     if (t.buyerPub !== target && t.sellerPub !== target) continue;
+    if (settledTrades >= MAX_CREDITED_SETTLED_TRADES) break;
     const isBuyer = t.buyerPub === target;
     const peerPub = isBuyer ? t.sellerPub : t.buyerPub;
     settledTrades += 1;
@@ -1071,7 +1054,8 @@ export async function evaluateFeeAnchoredReputation({
     else sellTrades += 1;
     if (peerPub && peerPub !== target) peerSet.add(peerPub);
     if (t.currency) currencySet.add(t.currency);
-    volumeAtomic += t.principal;
+    const nextVol = volumeAtomic + t.principal;
+    volumeAtomic = nextVol > MAX_CREDITED_VOLUME_ATOMIC ? MAX_CREDITED_VOLUME_ATOMIC : nextVol;
     if (t.disputed) disputes += 1;
     else if (isBuyer && t.signedBuyerAcct) {
       const sAt = Number(t.settledAt || t.createdAt);

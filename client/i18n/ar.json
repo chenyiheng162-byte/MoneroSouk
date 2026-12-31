@@ -236,6 +236,8 @@
   "shelf_payments": "طرق الدفع والمحافظ",
   "side_buy": "شراء Monero",
   "side_sell": "بيع Monero",
+  "status_declined": "مرفوض",
+  "status_expired": "منتهية",
   "status_offline": "غير متصل",
   "status_online": "متصل",
   "tab_make": "نشر عرض",

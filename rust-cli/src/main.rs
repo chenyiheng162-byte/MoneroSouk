@@ -33,7 +33,37 @@ fn sanitize_term(s: &str) -> String {
 }
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+    for (i, a) in args.iter().enumerate() {
+        if a == flag {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(rest) = a.strip_prefix(flag).and_then(|r| r.strip_prefix('=')) {
+            return Some(rest.to_string());
+        }
+    }
+    None
+}
+fn positional_args(args: &[String]) -> Vec<&str> {
+    const BOOL_FLAGS: &[&str] = &["--json", "--offline", "--custom", "--tier0", "--ack-warning", "--help", "-h"];
+    let mut out = Vec::new();
+    let mut i = 1usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--help" || a == "-h" {
+            out.insert(0, "help");
+            i += 1;
+        } else if a.starts_with('-') {
+            if a.contains('=') || BOOL_FLAGS.contains(&a) {
+                i += 1;
+            } else {
+                i += 2;
+            }
+        } else {
+            out.push(a);
+            i += 1;
+        }
+    }
+    out
 }
 fn number_arg<T: std::str::FromStr>(args: &[String], flag: &str, default: T) -> Result<T, String> {
     let mut parsed = None;
@@ -90,7 +120,7 @@ fn relays_from(args: &[String]) -> Vec<String> {
         Some(r) => r.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
         None => {
             let mut relays: Vec<String> = DEFAULT_RELAYS.iter().map(|s| s.to_string()).collect();
-            if has_flag(args, "--tor") {
+            if has_flag(args, "--tor") || arg_val(args, "--tor").is_some() {
                 relays.insert(0, TOR_RELAY.to_string());
             }
             relays
@@ -234,7 +264,8 @@ fn print_manpage() {
 }
 
 fn handle_pay_account(args: &[String], seed: &str) -> Result<(), String> {
-    let sub = args.get(2).map(String::as_str).unwrap_or("list");
+    let pos = positional_args(args);
+    let sub = pos.get(1).copied().unwrap_or("list");
     let path = accounts_file_path(arg_val(args, "--accounts"));
     let mut accounts = load_payment_accounts(&path);
     let now = now_unix_sec();
@@ -404,7 +435,7 @@ fn handle_take(
             if has_flag(args, "--json") {
                 60
             } else {
-                let s = prompt_line("Step 3/3 - Response window in minutes [30 / 60 / 240 / 720] (default 60): ")?;
+                let s = prompt_line("Step 3/3 - Response window in minutes [30 / 60 / 240 / 720 / 1440] (default 60): ")?;
                 if s.is_empty() { 60 } else { s.parse().unwrap_or(60) }
             }
         }
@@ -569,7 +600,8 @@ fn run_wizard(args: &[String], relays: &[String], tor: Option<&str>, timeout: Du
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
-    let cmd = args.get(1).map(String::as_str).unwrap_or("help");
+    let pos = positional_args(&args);
+    let cmd = pos.first().copied().unwrap_or("help");
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
         print_help();
         return Ok(());

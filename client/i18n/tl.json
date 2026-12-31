@@ -236,6 +236,8 @@
   "shelf_payments": "Paraan ng Bayad at mga Wallet",
   "side_buy": "Bumili ng Monero",
   "side_sell": "Magbenta ng Monero",
+  "status_declined": "Tinanggihan",
+  "status_expired": "Nag-expire",
   "status_offline": "Walang koneksyon",
   "status_online": "Nakakonekta",
   "tab_make": "Mag-post ng Alok",

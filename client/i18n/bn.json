@@ -236,6 +236,8 @@
   "shelf_payments": "পেমেন্ট মাধ্যম ও ওয়ালেট",
   "side_buy": "মনেরো কিনুন",
   "side_sell": "মনেরো বিক্রি করুন",
+  "status_declined": "প্রত্যাখ্যাত",
+  "status_expired": "মেয়াদোত্তীর্ণ",
   "status_offline": "অফলাইন",
   "status_online": "সংযুক্ত",
   "tab_make": "অফার পোস্ট করুন",

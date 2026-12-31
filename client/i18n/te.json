@@ -236,6 +236,8 @@
   "shelf_payments": "చెల్లింపు పద్ధతులు మరియు వాలెట్లు",
   "side_buy": "మొనెరో కొనండి",
   "side_sell": "మొనెరో అమ్మండి",
+  "status_declined": "తిరస్కరించబడింది",
+  "status_expired": "గడువు ముగిసింది",
   "status_offline": "ఆఫ్‌లైన్",
   "status_online": "కనెక్ట్ అయింది",
   "tab_make": "ఆఫర్ పోస్ట్ చేయండి",

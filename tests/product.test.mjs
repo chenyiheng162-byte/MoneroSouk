@@ -1287,8 +1287,8 @@ test("19: Milestone 3 arbitration, persistent identity, offer book, NIP-58 badge
   assert.equal(parsedOffer.currency, "THB");
   assert.equal(parsedOffer.amountMax, 5000);
   const newerOffer = { ...offerEvent, id: "ev-new", created_at: 20, content: JSON.stringify({ ...JSON.parse(offerEvent.content), amountMax: 6000 }) };
-  assert.equal(mergeOfferBook([offerEvent, newerOffer], 50).length, 1);
-  assert.equal(mergeOfferBook([offerEvent, newerOffer], 50)[0].amountMax, 6000);
+  assert.equal(mergeOfferBook([offerEvent, newerOffer], 50, { nowSec: 0 }).length, 1);
+  assert.equal(mergeOfferBook([offerEvent, newerOffer], 50, { nowSec: 0 })[0].amountMax, 6000);
   assert.equal(parseOfferEvent({ ...offerEvent, kind: 1 }), null);
 
   const profileTemplate = buildArbiterProfileTemplate({
@@ -2622,7 +2622,7 @@ test("38: beta.6 audit fixes (NIP-46 secret, handshake binding, pipe attempt, se
     signer
   });
   const badOffer = { ...goodOffer, id: "ff".repeat(32), sig: "00".repeat(64) };
-  const merged = await mergeVerifiedOfferBook([badOffer, goodOffer], { verifyEvent: (ev) => verifyNostrEvent(ev, signer) });
+  const merged = await mergeVerifiedOfferBook([badOffer, goodOffer], { verifyEvent: (ev) => verifyNostrEvent(ev, signer), nowSec: 0 });
   assert.equal(merged.length, 1);
   assert.equal(merged[0].offerId, "o1");
 
@@ -2739,11 +2739,11 @@ test("39: beta.6 Chunk 2A anon nyms, encrypted backup, dual-deposit Tier-0/Tier-
       kind: KIND_TRADE_RECEIPT,
       tags: [["t", "monerosouk-v1"]],
       content: JSON.stringify({
+        receiptVersion: 2,
         contractDigestHex: sb.digestHex,
         contractSignatures: dualSigs,
         buyerNostrPub: buyerPub,
         sellerNostrPub: sellerPub,
-        principalAtomic: sb.contract.amountAtomic,
         settlementTxid: txGood,
         disputed: false
       })
@@ -5958,7 +5958,7 @@ test("60: v0.3.0-beta.3 Run-4 security audit closes (fail-closed rails, signed p
     content: JSON.stringify({ offerId: "ORD-TOMB-60", side: "MAKER_SELLS_XMR", currency: "EUR", rails: ["SEPA"], amountMin: 50, amountMax: 200, depositBps: 1500 })
   };
   const cancelEv60 = { ...baseEv60, id: "e2", created_at: now60 - 10, tags: baseEv60.tags.map((t) => t[0] === "s" ? ["s", "canceled"] : t) };
-  assert.equal(mergeOfferBook([baseEv60, cancelEv60], 50).length, 0, "newer canceled offer removes older pending offer");
+  assert.equal(mergeOfferBook([baseEv60, cancelEv60], 50, { nowSec: 0 }).length, 0, "newer canceled offer removes older pending offer");
   const tipCands = buildLiveCandidateIndices(250000, 75, { maxOutputIndex: 300000 });
   assert.ok(tipCands.some((idx) => idx > 250000), "decoy candidates include outputs newer than real output when tip > real");
   assert.ok(fs.readFileSync(path.join(ROOT, "android/app/src/main/java/com/monerosouk/app/MainActivity.java"), "utf8").includes("applySavedProxy(bootWebView)"));
@@ -6055,7 +6055,7 @@ test("61: beta.4 rail aliases, Other-first searchable combobox, First+Last Initi
   const dup3 = await mkOrder(makerSk, "ORD-USD-DUP3", 1767000300);
   const diffMargin = await mkOrder(makerSk, "ORD-USD-DIFF", 1767000250, { marginBps: 220 });
   const diffPeer = await mkOrder(otherMakerSk, "ORD-USD-PEER", 1767000260);
-  const merged = mergeOfferBook([dup1, dup2, dup3, diffMargin, diffPeer], 50);
+  const merged = mergeOfferBook([dup1, dup2, dup3, diffMargin, diffPeer], 50, { nowSec: 0 });
   assert.equal(merged.length, 3, "3 identical offers from same maker collapse to 1 while distinct margin & peer remain");
   assert.equal(merged[0].offerId, "ORD-USD-DUP3");
 
@@ -7046,7 +7046,7 @@ test("72: Issue #37 account/offer fixes (#5-#8) & PR #34 polish (signed-account 
   const uEv1 = await mkUnicodeEv("ORD-CNY-U1", "中文支付一", 1_768_000_010);
   const uEv2 = await mkUnicodeEv("ORD-CNY-U2", "中文支付二", 1_768_000_020);
   const uEv3 = await mkUnicodeEv("ORD-CNY-U3", "الدفع السريع", 1_768_000_030);
-  const mergedUnicode = book.mergeOfferBook([uEv1, uEv2, uEv3], 50);
+  const mergedUnicode = book.mergeOfferBook([uEv1, uEv2, uEv3], 50, { nowSec: 0 });
   assert.equal(mergedUnicode.length, 3, "three offers with distinct Chinese/Arabic custom names remain three separate listings");
 
   // 3) PR #34 requireResponse: relay returning unverifiable events (even with EOSE) rejects with NO_RELAY_RESPONSE instead of wiping cache
@@ -7268,20 +7268,20 @@ test("72: Issue #37 account/offer fixes (#5-#8) & PR #34 polish (signed-account 
     // Live oracle online -> publish 3 rails -> edit to 2 rails -> edit to 1 rail
     sampleMode = false;
     await handlers.publish();
-    assert.equal(book.mergeOfferBook(allRelayEvents, 50).length, 3, "initial 3-rail offer lists 3 rail cards");
+    assert.equal(book.mergeOfferBook(allRelayEvents, 50, { nowSec: 0 }).length, 3, "initial 3-rail offer lists 3 rail cards");
 
     ctx8.editingOfferId = "ORD-EDIT-8";
     ctx8.draftOfferId = "ORD-EDIT-8";
     $("mk-rails-box").querySelectorAll = () => [{ value: "Wise" }, { value: "Revolut" }];
     await handlers.publish();
-    const afterTwo = book.mergeOfferBook(allRelayEvents, 50);
+    const afterTwo = book.mergeOfferBook(allRelayEvents, 50, { nowSec: 0 });
     assert.deepEqual(afterTwo.map((o) => o.rails[0]).sort(), ["Revolut", "Wise"], "removed SEPA rail canceled cleanly");
 
     ctx8.editingOfferId = "ORD-EDIT-8";
     ctx8.draftOfferId = "ORD-EDIT-8";
     $("mk-rails-box").querySelectorAll = () => [{ value: "Wise" }];
     await handlers.publish();
-    const afterOne = book.mergeOfferBook(allRelayEvents, 50);
+    const afterOne = book.mergeOfferBook(allRelayEvents, 50, { nowSec: 0 });
     assert.deepEqual(afterOne.map((o) => o.rails[0]), ["Wise"], "editing down to 1 rail cancels all old -Rn slots");
   }
 });
@@ -8248,10 +8248,9 @@ test("78: Batch 9 Run-9 & Monerostar reconciliation (redacted v2 receipts withou
     confirmedFeeProofs: proofs78,
     nowSec
   });
-  assert.equal(buyerRep.settledTrades, 2, "both v2 redacted receipt and legacy beta.4 contract-less receipt count");
-  assert.equal(buyerRep.ratingsCount, 2, "both endorsements preserved");
-  assert.equal(buyerRep.signedAccounts[legacyAcctHash], blockTs - 86400, "legacy beta.4 signed-account timestamp preserved");
-  assert.equal(buyerRep.volumeAtomic, "550000000000", "v2 volume derived from verified fee + legacy v1 principal");
+  assert.equal(buyerRep.settledTrades, 1, "v2 redacted receipt counts while dead v1 receipt is rejected");
+  assert.equal(buyerRep.ratingsCount, 1, "only v2 endorsement counted");
+  assert.equal(buyerRep.volumeAtomic, "350000000000", "v2 volume derived from verified on-chain fee");
 
   // 3) Monerostar F-3c1e64cd8e: TradeRoomCeremony._put uses 4-per-bucket REFUSE-NEW (never evicts first bound attempt)
   {
@@ -8582,5 +8581,234 @@ test("79: Batch 10 AGENTS.md, Monerostar Addendum 2 & Run-10 closes (AGENTS.md &
   assert.ok(deskSrc.includes("desk.activeDkgs >= 3") && deskSrc.includes("freshActiveDkgs >= 2"), "desk reserves 3rd DKG slot for persisted partners");
   const portalSrc = fs.readFileSync(path.join(ROOT, "client/lib/arbiter_portal.mjs"), "utf8");
   assert.ok(portalSrc.includes("PGP (unverified claim"), "arbiter_portal labels pgpFingerprint as unverified claim");
+});
+
+test("80: Buyer may open a dispute once the funds arrival window elapses in FIAT_MARKED_SENT with no seller receipt (PR #39 seller-silence deadlock)", async () => {
+  const {
+    activateTwoStagePaymentWindow,
+    markPaymentSentAndLockCancel,
+    markFiatReceivedStartHold,
+    cancelExpiredUnpaidTrade,
+    evaluateHoldAndDisputeGate
+  } = await import("../client/lib/protocol.mjs");
+  const DAY = 86400;
+  const t0 = 1_800_000_000;
+
+  const trade = activateTwoStagePaymentWindow({ state: "AWAITING_ONCHAIN_DEPOSIT", ceremony: { roleIndex: 1 } }, t0, "SEPA_INSTANT");
+  markPaymentSentAndLockCancel(trade, t0 + 600, "bank-ref-123", "BUYER");
+  assert.equal(trade.state, "FIAT_MARKED_SENT");
+  assert.equal(trade.arrivalDeadlineUnix, t0 + 3600);
+
+  const before = evaluateHoldAndDisputeGate(trade, t0 + 3599);
+  assert.equal(before.fundsReceived, false);
+  assert.equal(before.buyerSilenceEscalation, false);
+  assert.equal(before.buyerCanOpenNonReleaseDispute, false);
+
+  const atDeadline = evaluateHoldAndDisputeGate(trade, t0 + 3600);
+  assert.equal(atDeadline.buyerCanOpenNonReleaseDispute, false);
+
+  assert.throws(() => cancelExpiredUnpaidTrade(trade, t0 + 3601), /CANCEL_LOCKED_FIAT_SENT/);
+  assert.throws(() => markFiatReceivedStartHold({ ...trade }, t0 + 3601, "BUYER"), /ONLY_SELLER_CAN_CONFIRM_FUNDS_RECEIVED/);
+  assert.throws(() => markFiatReceivedStartHold({ ...trade }, t0 + 3601, "SELLER"), /FUNDS_ARRIVAL_WINDOW_EXPIRED/);
+
+  const after = evaluateHoldAndDisputeGate(trade, t0 + 3601);
+  assert.equal(after.fundsReceived, false);
+  assert.equal(after.timer1RemainingSec, 0);
+  assert.equal(after.buyerSilenceEscalation, true);
+  assert.equal(after.buyerCanOpenNonReleaseDispute, true);
+
+  const later = evaluateHoldAndDisputeGate(trade, t0 + 30 * DAY);
+  assert.equal(later.buyerCanOpenNonReleaseDispute, true);
+  assert.equal(later.sellerCanRelease, true);
+  assert.equal(later.holdActive, false);
+
+  const unpaid = activateTwoStagePaymentWindow({ state: "AWAITING_ONCHAIN_DEPOSIT", ceremony: { roleIndex: 1 } }, t0, "SEPA_INSTANT");
+  const unpaidGate = evaluateHoldAndDisputeGate(unpaid, t0 + 3601);
+  assert.equal(unpaidGate.buyerSilenceEscalation, false);
+  assert.equal(unpaidGate.buyerCanOpenNonReleaseDispute, false);
+
+  const acted = activateTwoStagePaymentWindow({ state: "AWAITING_ONCHAIN_DEPOSIT", ceremony: { roleIndex: 1 } }, t0, "SEPA_INSTANT");
+  markPaymentSentAndLockCancel(acted, t0 + 600, "ref", "BUYER");
+  markFiatReceivedStartHold(acted, t0 + 1200, "SELLER", { nameMatchConfirmed: true });
+  assert.equal(evaluateHoldAndDisputeGate(acted, t0 + 1200 + 4 * DAY - 1).buyerCanOpenNonReleaseDispute, false);
+  assert.equal(evaluateHoldAndDisputeGate(acted, t0 + 1200 + 4 * DAY + 1).buyerCanOpenNonReleaseDispute, true);
+  assert.equal(evaluateHoldAndDisputeGate(acted, t0 + 1200 + 86400).buyerSilenceEscalation, false);
+
+  const appSrc = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  assert.ok(appSrc.includes("gate.buyerSilenceEscalation"));
+  assert.match(appSrc, /Funds arrival window elapsed with no seller confirmation/);
+  assert.match(appSrc, /funds arrival window elapses with no seller confirmation/);
+});
+
+test("81: Batch 11 live-trading UX, Issue #40 fixes & Monerostar beta.6 cleanups (receipt.mjs imports, EXPIRED_REFUND_UNLOCKED Step 3 refund, post-send dispute state, signed name-mismatch packet, XAU/XAG fractional jitter, offerLifespanSec + 30d cap, 1440m window, 0.15 XMR Tier-0 gate, immediate chat on accept, Android quotes + async save result, restored de/fr/es/pt accents, CLI --tor prefix & aggregate rep caps)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { ensureSignerAbi } = await import("../client/lib/wasm_signer_runtime.mjs");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const transport = await import("../client/lib/nostr_transport.mjs");
+  const book = await import("../client/lib/nostr_client.mjs");
+  const makerDesk = await import("../client/lib/maker_desk.mjs");
+  const railsCatalog = JSON.parse(fs.readFileSync(path.join(ROOT, "client/data/rails.json"), "utf8"));
+  const appSrc = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const htmlSrc = fs.readFileSync(path.join(ROOT, "client/index.html"), "utf8");
+  const deskSrc = fs.readFileSync(path.join(ROOT, "client/lib/arbiter_desk.mjs"), "utf8");
+  const javaSrc = fs.readFileSync(path.join(ROOT, "android/app/src/main/java/com/monerosouk/app/MainActivity.java"), "utf8");
+
+  const abi = await ensureSignerAbi();
+  const signer = async (op, payload = {}) => abi.call(op, payload);
+  const verifyEv = (ev) => transport.verifyNostrEvent(ev, signer);
+  const pubOf = async (sk) => (await signer("SECP_XONLY_PUB", { skHex: sk })).pubHex;
+  const signOf = (sk) => async (msgHex) => (await signer("BIP340_SIGN", { skHex: sk, msgHex, auxHex: "81".repeat(32) })).sigHex;
+
+  // 1) Issue #40 #1: app.js imports canonicalRailMatchKey & normalizeAccountHolderName from ./lib/receipt.mjs
+  const receiptImportBlock = appSrc.slice(appSrc.indexOf("import {\n  formatFiatVerificationCode"), appSrc.indexOf('} from "./lib/receipt.mjs"'));
+  assert.ok(receiptImportBlock.includes("canonicalRailMatchKey"), "app.js imports canonicalRailMatchKey");
+  assert.ok(receiptImportBlock.includes("normalizeAccountHolderName"), "app.js imports normalizeAccountHolderName");
+
+  // 2) Issue #40 #2: Step 3 cancel/refund button exists and runRelease accepts EXPIRED_REFUND_UNLOCKED
+  assert.ok(htmlSrc.includes('id="btn-step3-cancel-refund"'), "Step 3 unpaid refund button present in index.html");
+  assert.ok(deskSrc.includes('"EXPIRED_REFUND_UNLOCKED"'), "runRelease accepts EXPIRED_REFUND_UNLOCKED state");
+
+  // 3) Issue #40 #3: btn-dispute sends dispute ticket BEFORE persisting disputed = true
+  const dispStart = appSrc.indexOf('$("btn-dispute").onclick');
+  const dispSlice = appSrc.slice(dispStart, dispStart + 1400);
+  const idxSendTicket = dispSlice.indexOf("desk.sendDisputeTicket(");
+  const idxSetDisputed = dispSlice.indexOf("activeTrade.disputed = true");
+  assert.ok(idxSendTicket > 0 && idxSetDisputed > idxSendTicket, "sendDisputeTicket runs before setting activeTrade.disputed = true");
+
+  // 4) Issue #40 #4 & #6: pre-payment name mismatch sends signed wire packet + chk-seller-name-match resets per trade
+  assert.ok(appSrc.includes("monerosouk-prepay-mismatch-v1"), "signed prepay mismatch packet wired in app.js");
+  assert.ok(appSrc.includes("renderedRoomTradeId !== rec.tradeId"), "chk-seller-name-match resets when switching trades");
+
+  // 5) Issue #40 #5: XAU and XAG fractional bullion jitter (never +0.01..0.89 oz on gold!)
+  const xauMeta = railsCatalog.currencies.XAU;
+  const xagMeta = railsCatalog.currencies.XAG;
+  const xauJit = await protocol.computeCurrencyJitter({
+    tradeId: "TRD-81-GOLD",
+    baseAmount: 0.02,
+    currencyMeta: xauMeta,
+    railMeta: xauMeta.rails[0]
+  });
+  assert.ok(xauJit.exactAmountToSend > 0.02 && xauJit.exactAmountToSend <= 0.029, `XAU jitter stays fractional (${xauJit.exactAmountToSend})`);
+  const xagJit = await protocol.computeCurrencyJitter({
+    tradeId: "TRD-81-SILVER",
+    baseAmount: 0.5,
+    currencyMeta: xagMeta,
+    railMeta: xagMeta.rails[0]
+  });
+  assert.ok(xagJit.exactAmountToSend > 0.5 && xagJit.exactAmountToSend <= 0.59, `XAG jitter stays fractional (${xagJit.exactAmountToSend})`);
+
+  // 6) User #1 & Issue #40 #7: offerLifespanSec + 30-day max offer expiry enforced
+  const makerSk = "b1".repeat(32);
+  const nowSec = 1_800_000_000;
+  const ev24hExpired = await transport.signNostrEvent({
+    skHex: makerSk, signer,
+    event: {
+      ...transport.buildNip69OrderTemplate({
+        offerId: "ORD-81-24H", side: "MAKER_SELLS_XMR", currency: "EUR", rails: ["SEPA Instant"],
+        amountMin: 50.25, amountMax: 400.75, marginBps: 120, depositBps: 1500,
+        offerLifespanSec: 86400, arbiterPubHex: book.DEFAULT_SENTINEL_PUBKEY
+      }),
+      created_at: nowSec - 90000
+    }
+  });
+  const ev31dStale = await transport.signNostrEvent({
+    skHex: makerSk, signer,
+    event: {
+      ...transport.buildNip69OrderTemplate({
+        offerId: "ORD-81-31D", side: "MAKER_SELLS_XMR", currency: "THB", rails: ["PromptPay QR"],
+        amountMin: 500.25, amountMax: 5000.75, marginBps: 150, depositBps: 1500,
+        offerLifespanSec: 99_999_999, arbiterPubHex: book.DEFAULT_SENTINEL_PUBKEY
+      }),
+      created_at: nowSec - 31 * 86400
+    }
+  });
+  const evFresh = await transport.signNostrEvent({
+    skHex: makerSk, signer,
+    event: {
+      ...transport.buildNip69OrderTemplate({
+        offerId: "ORD-81-LIVE", side: "MAKER_SELLS_XMR", currency: "USD", rails: ["Wise"],
+        amountMin: 40.25, amountMax: 300.75, marginBps: 100, depositBps: 1500,
+        offerLifespanSec: 604800, arbiterPubHex: book.DEFAULT_SENTINEL_PUBKEY
+      }),
+      created_at: nowSec - 3600
+    }
+  });
+  const parsedFresh = book.parseNip69OrderEvent(evFresh);
+  assert.equal(parsedFresh.offerLifespanSec, 604800);
+  const liveBook = await book.mergeVerifiedOfferBook([ev24hExpired, ev31dStale, evFresh], { verifyEvent: verifyEv, limit: 50, nowSec });
+  assert.deepEqual(liveBook.map((o) => o.offerId), ["ORD-81-LIVE"], "24h-expired and >30d stale offers both filtered out");
+  const realNow = Math.floor(Date.now() / 1000);
+  const wallStale = { ...ev31dStale, created_at: realNow - 31 * 86400 };
+  const wallFresh = { ...evFresh, created_at: realNow - 60 };
+  assert.deepEqual(book.mergeOfferBook([wallStale, wallFresh], 50).map((o) => o.offerId), ["ORD-81-LIVE"], "default Date.now() clock expires >30d offers");
+
+  // 7) Issue #40 #8 & #9 + User #2 (immediate chat on accept): 1440m maker window, 0.15 XMR Tier-0 gate & immediate chat helper
+  assert.ok(appSrc.includes("Math.min(1440, Math.max(15, Number(core.takerCommitWindowMins"), "maker preserves 12h and 24h commit windows");
+  assert.ok(appSrc.includes("function isTradeChatReady(rec)"), "immediate post-accept trade chat readiness wired");
+  assert.ok(!appSrc.includes('if (!dkgDone) $("room-chat-panel")?.classList.add("hidden")'), "chat no longer hidden behind dkgDone");
+  const take2Idx = appSrc.indexOf('$("btn-take-next-2").onclick');
+  assert.ok(appSrc.slice(take2Idx, take2Idx + 1800).includes("TIER0_MAX_PICONERO"), "Take Step 2 enforces 0.15 XMR cap when 0% deposit checked");
+
+  // 8) Issue #40 #10 & #11: Android MainActivity.java valid JS quotes & async REQ_SAVE_FILE callback
+  assert.ok(javaSrc.includes("typeof window.__msoukOpenTrade === 'function' && window.__msoukOpenTrade('\" + tid + \"')"), "MainActivity __msoukOpenTrade quotes restored");
+  assert.ok(javaSrc.includes("typeof window.__msoukBack === 'function' && window.__msoukBack()"), "MainActivity __msoukBack quotes restored");
+  assert.ok(javaSrc.includes("__msoukOnBackupSaveResult"), "MainActivity reports REQ_SAVE_FILE completion back to WebView");
+
+  // 9) Issue #40 #12 + Issues #35/#36 regression guard: de/fr/es/pt accents restored & Clint Eastwood + aria preserved
+  for (const [loc, mustContain] of [
+    ["de", "Verbindung prüfen"],
+    ["fr", "Vérifier la connexion"],
+    ["es", "Comprobar conexión"],
+    ["pt", "Verificar conexão"]
+  ]) {
+    const raw = fs.readFileSync(path.join(ROOT, `client/i18n/${loc}.json`), "utf8");
+    const nonAscii = [...raw].filter((c) => c.charCodeAt(0) > 127).length;
+    assert.ok(nonAscii >= 60, `${loc}.json has restored accents (count=${nonAscii})`);
+    const dict = JSON.parse(raw);
+    assert.equal(dict.arbiter_check, mustContain);
+    assert.match(dict.pm_holder_ph, /Clint E.*Clint Eastwood/, `${loc}.json preserves Issue #35 placeholder`);
+    assert.notEqual(dict.aria_main_nav, "Main navigation", `${loc}.json preserves Issue #36 translated aria_main_nav`);
+  }
+
+  // 10) CLI leading --tor flag before subcommand does NOT fall through to print_help()
+  const cliBin = process.env.MONEROSOUK_CLI_BIN || path.join(ROOT, "rust-cli/target/release/monerosouk");
+  const tmpVault = path.join("/tmp", `msouk-t81-${Date.now()}.seed`);
+  try {
+    const out = execFileSync(cliBin, ["--tor", "127.0.0.1:9050", "--vault", tmpVault, "nym"], { encoding: "utf8" });
+    assert.doesNotMatch(out, /START HERE \(GUIDED ONE-STEP-AT-A-TIME FLOW\)/, "leading --tor flag dispatches nym instead of help");
+    assert.ok(out.length > 10);
+  } finally {
+    try { fs.unlinkSync(tmpVault); } catch (_) {}
+  }
+
+  // 11) Monerostar beta.6 items: v1 receipts dead, lifetime aggregate volume/count caps & keyed pre-verify sender window
+  const bSk = "c1".repeat(32), sSk = "c2".repeat(32);
+  const [bPub, sPub] = await Promise.all([pubOf(bSk), pubOf(sSk)]);
+  const dDeadV1 = "d1".repeat(32);
+  const deadV1Ev = await transport.signNostrEvent({
+    skHex: sSk, signer,
+    event: {
+      kind: 38385, created_at: nowSec - 30, tags: [["t", "monerosouk-v1"]],
+      content: JSON.stringify({
+        contractDigestHex: dDeadV1,
+        contractSignatures: { buyer: await signOf(bSk)(dDeadV1), seller: await signOf(sSk)(dDeadV1) },
+        buyerNostrPub: bPub, sellerNostrPub: sPub,
+        principalAtomic: "200000000000", settlementTxid: "e1".repeat(32)
+      })
+    }
+  });
+  const deadRep = await makerDesk.evaluateFeeAnchoredReputation({
+    pubkey: sPub,
+    receiptEvents: [deadV1Ev],
+    verifyEvent: verifyEv,
+    signer,
+    confirmedFeeProofs: new Map([
+      ["e1".repeat(32), { feeAddress: protocol.MAINNET_FEE_ADDRESS, feeAmountAtomic: "2000000000", confirmations: 15, blockTimestamp: nowSec - 120, contractDigestHex: dDeadV1, buyerNostrPub: bPub, sellerNostrPub: sPub }]
+    ]),
+    nowSec
+  });
+  assert.equal(deadRep.settledTrades, 0, "legacy v1 receipt branch deleted");
+  assert.equal(makerDesk.MAX_CREDITED_SETTLED_TRADES, 10000);
+  assert.equal(makerDesk.MAX_CREDITED_VOLUME_ATOMIC, 1_000_000n * 1_000_000_000_000n);
 });
 

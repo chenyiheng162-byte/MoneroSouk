@@ -236,6 +236,8 @@
   "shelf_payments": "วิธีชำระเงินและกระเป๋า",
   "side_buy": "ซื้อ Monero",
   "side_sell": "ขาย Monero",
+  "status_declined": "ปฏิเสธแล้ว",
+  "status_expired": "หมดอายุ",
   "status_offline": "ออฟไลน์",
   "status_online": "เชื่อมต่อแล้ว",
   "tab_make": "ตั้งประกาศ",

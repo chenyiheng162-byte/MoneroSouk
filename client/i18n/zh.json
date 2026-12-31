@@ -236,6 +236,8 @@
   "shelf_payments": "支付方式与钱包地址",
   "side_buy": "买入 Monero",
   "side_sell": "卖出 Monero",
+  "status_declined": "已婉拒",
+  "status_expired": "已过期",
   "status_offline": "离线",
   "status_online": "已连接",
   "tab_make": "发布报价",

@@ -236,6 +236,8 @@
   "shelf_payments": "Payment Accounts and Saved Wallets",
   "side_buy": "Buy Monero Coin",
   "side_sell": "Sell Monero Coin",
+  "status_declined": "Dem reject am",
+  "status_expired": "Don expire",
   "status_offline": "No Network",
   "status_online": "Network Dey",
   "tab_make": "Create Offer",

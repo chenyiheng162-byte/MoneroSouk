@@ -193,12 +193,18 @@ export async function startArbiterSentinel({
   let freshActiveDkgs = 0;
   let activeVerifies = 0;
 
+  const preSenderWin = new Map();
   function admitPreVerifyAttempt(senderPub) {
     if (!/^[0-9a-f]{64}$/.test(senderPub)) return false;
     if (activeVerifies >= 8) return false;
     const now = Date.now();
     globalVerifyTimes = globalVerifyTimes.filter((t) => now - t < 60000);
-    if (globalVerifyTimes.length >= 300) return false;
+    if (globalVerifyTimes.length >= 600) return false;
+    for (const [k, rec] of preSenderWin.entries()) { if (now - rec.ts >= 60000) preSenderWin.delete(k); }
+    const cur = preSenderWin.get(senderPub);
+    if (cur && cur.count >= 60) return false;
+    if (!cur && preSenderWin.size >= 512) preSenderWin.delete(preSenderWin.keys().next().value);
+    preSenderWin.set(senderPub, { count: cur ? cur.count + 1 : 1, ts: cur ? cur.ts : now });
     globalVerifyTimes.push(now);
     return true;
   }

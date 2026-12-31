@@ -236,6 +236,8 @@
   "shelf_payments": "Ödeme Yöntemleri ve Cüzdanlar",
   "side_buy": "Monero Al",
   "side_sell": "Monero Sat",
+  "status_declined": "Reddedildi",
+  "status_expired": "Süresi doldu",
   "status_offline": "Çevrimdışı",
   "status_online": "Bağlı",
   "tab_make": "Teklif Ver",

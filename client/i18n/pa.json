@@ -236,6 +236,8 @@
   "shelf_payments": "ਭੁਗਤਾਨ ਤਰੀਕੇ ਅਤੇ ਵਾਲਿਟ",
   "side_buy": "ਮੋਨੇਰੋ ਖਰੀਦੋ",
   "side_sell": "ਮੋਨੇਰੋ ਵੇਚੋ",
+  "status_declined": "ਅਸਵੀਕਾਰ",
+  "status_expired": "ਮਿਆਦ ਪੁੱਗੀ",
   "status_offline": "ਆਫਲਾਈਨ",
   "status_online": "ਜੁੜਿਆ",
   "tab_make": "ਆਫਰ ਪੋਸਟ ਕਰੋ",

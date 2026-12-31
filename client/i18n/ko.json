@@ -236,6 +236,8 @@
   "shelf_payments": "결제 수단 및 지갑",
   "side_buy": "Monero 구매",
   "side_sell": "Monero 판매",
+  "status_declined": "거절됨",
+  "status_expired": "만료됨",
   "status_offline": "오프라인",
   "status_online": "연결됨",
   "tab_make": "오퍼 등록",

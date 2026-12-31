@@ -236,6 +236,8 @@
   "shelf_payments": "Phương thức thanh toán và ví",
   "side_buy": "Mua Monero",
   "side_sell": "Bán Monero",
+  "status_declined": "Đã từ chối",
+  "status_expired": "Đã hết hạn",
   "status_offline": "Ngoại tuyến",
   "status_online": "Đã kết nối",
   "tab_make": "Đăng tin",

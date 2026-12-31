@@ -344,7 +344,7 @@ pub fn build_nip69_order_event(
         "offerId": offer_id, "side": full_side, "currency": cur,
         "rails": rails, "rail": rails[0], "amountMin": amount_min, "amountMax": amount_max,
         "marginBps": margin_bps, "pricingMode": "FLOATING_SPOT", "depositBps": deposit_bps,
-        "allowFirstBuyZeroDeposit": allow_tier0, "operatingHours": "Always available",
+        "allowFirstBuyZeroDeposit": allow_tier0, "operatingHours": "Always available", "offerLifespanSec": 604800,
         "arbiterPubHex": DEFAULT_SENTINEL_PUBKEY,
         "status": "pending", "clientVersion": "0.3.0-beta.5", "protocolVersion": 2, "fee": "1.00% taker / 0% maker"
     }).to_string();
@@ -468,7 +468,13 @@ pub fn evaluate_version_policy(events: &[NostrEvent], current_version: &str, now
     None
 }
 
+pub const MAX_OFFER_LIFESPAN_SEC: u64 = 30 * 86400;
+
 pub fn merge_order_events(events: &[NostrEvent]) -> Vec<OrderSummary> {
+    merge_order_events_at(events, now_unix_sec())
+}
+
+pub fn merge_order_events_at(events: &[NostrEvent], now_sec: u64) -> Vec<OrderSummary> {
     use std::collections::HashMap;
     let mut newest: HashMap<(String, String), (&NostrEvent, bool)> = HashMap::new();
     for ev in events {
@@ -492,6 +498,18 @@ pub fn merge_order_events(events: &[NostrEvent]) -> Vec<OrderSummary> {
     }
     let mut out: Vec<OrderSummary> = newest.into_values()
         .filter(|(_, tomb)| !*tomb)
+        .filter(|(ev, _)| {
+            if now_sec == 0 || ev.created_at == 0 { return true; }
+            if let Some(exp) = tag_val(&ev.tags, "expiration").and_then(|t| t.get(1)).and_then(|s| s.parse::<u64>().ok()) {
+                if exp > 0 && now_sec >= exp { return false; }
+            }
+            let body: Value = serde_json::from_str(&ev.content).unwrap_or(Value::Null);
+            let life = body.get("offerLifespanSec").and_then(Value::as_u64)
+                .filter(|v| *v > 0)
+                .map(|v| v.clamp(60, MAX_OFFER_LIFESPAN_SEC))
+                .unwrap_or(MAX_OFFER_LIFESPAN_SEC);
+            now_sec <= ev.created_at.saturating_add(life)
+        })
         .filter_map(|(ev, _)| parse_order_event(ev))
         .collect();
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.offer_id.cmp(&b.offer_id)));

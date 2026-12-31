@@ -351,7 +351,7 @@ public class MainActivity extends Activity {
         webView.postDelayed(() -> {
             if (webView == null) return;
             webView.evaluateJavascript(
-                    "(typeof window.__msoukOpenTrade === function && window.__msoukOpenTrade( + tid + )) ? 1 : 0",
+                    "(typeof window.__msoukOpenTrade === 'function' && window.__msoukOpenTrade('" + tid + "')) ? '1' : '0'",
                     val -> {
                         if (val != null && val.contains("1") && tid.equals(pendingOpenTradeId)) {
                             pendingOpenTradeId = null;
@@ -376,7 +376,7 @@ public class MainActivity extends Activity {
         if (webView == null) {
             return;
         }
-        webView.evaluateJavascript("(typeof window.__msoukBack === function && window.__msoukBack()) ? 1 : 0", value -> {
+        webView.evaluateJavascript("(typeof window.__msoukBack === 'function' && window.__msoukBack()) ? '1' : '0'", value -> {
             if (webView == null) return;
             String clean = value == null ? "" : value.replace("\"", "").trim();
             if (!"1".equals(clean) && webView.canGoBack()) {
@@ -414,13 +414,27 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQ_SAVE_FILE) {
             String content = pendingSaveContent;
             pendingSaveContent = null;
-            if (content == null || resultCode != RESULT_OK || data == null || data.getData() == null) return;
-            try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
-                if (out != null) {
-                    out.write(content.getBytes(StandardCharsets.UTF_8));
-                    out.flush();
+            boolean saved = false;
+            if (content != null && resultCode == RESULT_OK && data != null && data.getData() != null) {
+                try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+                    if (out != null) {
+                        out.write(content.getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        saved = true;
+                    }
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {
+            }
+            final String jsArg = saved ? "true" : "false";
+            if (webView != null) {
+                webView.post(() -> {
+                    if (webView != null) {
+                        webView.evaluateJavascript(
+                                "typeof window.__msoukOnBackupSaveResult === 'function' && window.__msoukOnBackupSaveResult(" + jsArg + ")",
+                                null
+                        );
+                    }
+                });
             }
         }
     }

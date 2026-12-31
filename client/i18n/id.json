@@ -236,6 +236,8 @@
   "shelf_payments": "Metode Pembayaran dan Dompet",
   "side_buy": "Beli Monero",
   "side_sell": "Jual Monero",
+  "status_declined": "Ditolak",
+  "status_expired": "Kedaluwarsa",
   "status_offline": "Luring",
   "status_online": "Terhubung",
   "tab_make": "Buat Iklan",

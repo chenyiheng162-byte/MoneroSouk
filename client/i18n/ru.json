@@ -236,6 +236,8 @@
   "shelf_payments": "Способы оплаты и кошельки",
   "side_buy": "Купить Monero",
   "side_sell": "Продать Monero",
+  "status_declined": "Отклонено",
+  "status_expired": "Истекло",
   "status_offline": "Не в сети",
   "status_online": "В сети",
   "tab_make": "Разместить предложение",

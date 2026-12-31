@@ -236,6 +236,8 @@
   "shelf_payments": "روش‌های پرداخت و کیف‌پول‌ها",
   "side_buy": "خرید Monero",
   "side_sell": "فروش Monero",
+  "status_declined": "رد شده",
+  "status_expired": "منقضی",
   "status_offline": "آفلاین",
   "status_online": "متصل",
   "tab_make": "ثبت پیشنهاد",

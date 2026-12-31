@@ -53,6 +53,8 @@ import {
 import { formatAnonNym, deriveAvatarSpec } from "./lib/identity.mjs";
 import {
   formatFiatVerificationCode,
+  normalizeAccountHolderName,
+  canonicalRailMatchKey,
   requiresNamedPaymentBucket,
   classifyPaymentRailForNameWarning,
   railsMatchForBucket,
@@ -83,6 +85,7 @@ import {
 } from "./lib/badges.mjs";
 
 let swReloading = false;
+const OFFER_MAX_LIFESPAN_SEC = 30 * 86400;
 let swUpdateReady = false;
 let swWaitingWorker = null;
 function swTradeBusy() {
@@ -485,10 +488,27 @@ function renderAvatarInto(container, pubHex, sizePx = 24) {
   container.appendChild(svg);
 }
 
+let pendingAndroidSaveResolve = null;
+globalThis.__msoukOnBackupSaveResult = (ok) => {
+  const fn = pendingAndroidSaveResolve;
+  pendingAndroidSaveResolve = null;
+  if (typeof fn === "function") fn(Boolean(ok));
+};
+if (typeof window === "object" && window) {
+  window.__msoukOnBackupSaveResult = globalThis.__msoukOnBackupSaveResult;
+}
 function saveJsonDownload(filename, text) {
   if (typeof globalThis.MoneroSoukAndroid?.saveBackupFile === "function") {
-    globalThis.MoneroSoukAndroid.saveBackupFile(filename, text);
-    return;
+    return new Promise((resolve) => {
+      if (typeof pendingAndroidSaveResolve === "function") pendingAndroidSaveResolve(false);
+      pendingAndroidSaveResolve = resolve;
+      try {
+        globalThis.MoneroSoukAndroid.saveBackupFile(filename, text);
+      } catch (_) {
+        pendingAndroidSaveResolve = null;
+        resolve(false);
+      }
+    });
   }
   const blob = new Blob([text], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -499,6 +519,7 @@ function saveJsonDownload(filename, text) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return Promise.resolve(true);
 }
 
 worker.onmessage = (e) => {
@@ -1683,6 +1704,10 @@ $("btn-take-next-2").onclick = () => {
       throw new Error("Choose a non-round amount (for example, add cents or odd units) to protect bank-statement privacy.");
     }
     const v = validateTradeXmrInput($("inp-take-xmr").value);
+    const wantTier0 = Boolean($("chk-tier0")?.checked && selectedOffer?.side === "MAKER_SELLS_XMR");
+    if (wantTier0 && v.piconero > TIER0_MAX_PICONERO) {
+      throw new Error("First-buy 0% deposit starter trades are capped at 0.15 XMR. Enter 0.15 XMR or less, or untick 0% deposit.");
+    }
     const { minXmr: offerMinXmr } = offerXmrBounds(selectedOffer);
     if (v.xmr + 1e-9 < offerMinXmr) {
       throw new Error(`Offer minimum is ${offerMinXmr} XMR.`);
@@ -1713,6 +1738,15 @@ $("btn-take-next-2").onclick = () => {
   }
 };
 
+if ($("chk-tier0")) {
+  $("chk-tier0").addEventListener("change", () => {
+    if (!selectedOffer || !$("inp-take-xmr")) return;
+    const chosenBkt = loadPaymentBuckets().find((b) => b.id === $("sel-take-bucket").value) || null;
+    const tp = twoPartyLimitForOffer(selectedOffer, 0.001, { buyerBucket: chosenBkt, railName: takeChosenRail });
+    const effMax = ($("chk-tier0").checked && selectedOffer.side === "MAKER_SELLS_XMR") ? Math.min(tp.maxAllowedXmr, 0.15) : tp.maxAllowedXmr;
+    $("inp-take-xmr").max = String(effMax);
+  });
+}
 $("btn-take-next-3").onclick = async () => {
   const err = $("take-win3-err");
   err.classList.add("hidden");
@@ -1753,29 +1787,36 @@ $("btn-take-next-3").onclick = async () => {
     ? pendingTakeDraft.jitter.exactAmountToSend
     : fiatAmt;
   const depBps = Number(selectedOffer.depositBps || MIN_DEPOSIT_BPS);
-  const escrow = computeDualDepositEscrow({
-    principalPiconero: piconero,
-    depositBps: depBps,
-    isTier0: Boolean($("chk-tier0").checked),
-    buyerPayoutAddress: $("inp-dest").value.trim(),
-    sellerRefundAddress: PROTOCOL_FEE_ADDRESS
-  });
-  const peerName = selectedOffer.makerHumanName || formatAnonNym(selectedOffer.pubkey || "").humanName;
-  const commitWinText = $("sel-commit-window").selectedOptions[0]?.textContent || "60 min";
-  const isBuyer = selectedOffer.side === "MAKER_SELLS_XMR";
-  const myDepBps = isBuyer ? escrow.buyerDepositBps : escrow.sellerDepositBps;
-  const myDep = isBuyer ? escrow.buyerDepositAtomic : escrow.sellerDepositAtomic;
+  try {
+    const escrow = computeDualDepositEscrow({
+      principalPiconero: piconero,
+      depositBps: depBps,
+      isTier0: Boolean($("chk-tier0").checked),
+      buyerPayoutAddress: $("inp-dest").value.trim(),
+      sellerRefundAddress: PROTOCOL_FEE_ADDRESS
+    });
+    const peerName = selectedOffer.makerHumanName || formatAnonNym(selectedOffer.pubkey || "").humanName;
+    const commitWinText = $("sel-commit-window").selectedOptions[0]?.textContent || "60 min";
+    const isBuyer = selectedOffer.side === "MAKER_SELLS_XMR";
+    const myDepBps = isBuyer ? escrow.buyerDepositBps : escrow.sellerDepositBps;
+    const myDep = isBuyer ? escrow.buyerDepositAtomic : escrow.sellerDepositAtomic;
 
-  box.append(
-    summaryRow("Counterparty", peerName),
-    summaryRow(tr("lbl_rail", "Payment Method"), takeChosenRail),
-    summaryRow(tr("lbl_you_pay", "You send"), selectedOffer.side === "MAKER_SELLS_XMR" ? `${formatFiat(exactReviewFiat, meta.decimals)} ${cur}` : `${fmtXmrDisplay(escrow.sellerFundingAtomic)} XMR`),
-    summaryRow(tr("lbl_you_get", "You receive"), selectedOffer.side === "MAKER_SELLS_XMR" ? `${fmtXmrDisplay(escrow.plans.happyRelease.primaryAmount)} XMR` : `${formatFiat(exactReviewFiat, meta.decimals)} ${cur}`),
-    summaryRow(tr("lbl_sec_deposit", "Refundable Security Deposit"), `${fmtXmrDisplay(myDep)} XMR (${myDepBps / 100}%)`),
-    summaryRow(tr("take_commit_lbl", "Response Window"), commitWinText),
-    summaryRow("Wallet", `${$("inp-dest").value.trim().slice(0, 10)}...${$("inp-dest").value.trim().slice(-6)}`)
-  );
-  showTakeStep(4);
+    box.append(
+      summaryRow("Counterparty", peerName),
+      summaryRow(tr("lbl_rail", "Payment Method"), takeChosenRail),
+      summaryRow(tr("lbl_you_pay", "You send"), selectedOffer.side === "MAKER_SELLS_XMR" ? `${formatFiat(exactReviewFiat, meta.decimals)} ${cur}` : `${fmtXmrDisplay(escrow.sellerFundingAtomic)} XMR`),
+      summaryRow(tr("lbl_you_get", "You receive"), selectedOffer.side === "MAKER_SELLS_XMR" ? `${fmtXmrDisplay(escrow.plans.happyRelease.primaryAmount)} XMR` : `${formatFiat(exactReviewFiat, meta.decimals)} ${cur}`),
+      summaryRow(tr("lbl_sec_deposit", "Refundable Security Deposit"), `${fmtXmrDisplay(myDep)} XMR (${myDepBps / 100}%)`),
+      summaryRow(tr("take_commit_lbl", "Response Window"), commitWinText),
+      summaryRow("Wallet", `${$("inp-dest").value.trim().slice(0, 10)}...${$("inp-dest").value.trim().slice(-6)}`)
+    );
+    showTakeStep(4);
+  } catch (e) {
+    err.textContent = typeof friendlyXmrValidationError === "function"
+      ? friendlyXmrValidationError(e.message, 10000)
+      : String(e?.message || e);
+    err.classList.remove("hidden");
+  }
 };
 
 $("btn-start").onclick = async () => {
@@ -1848,7 +1889,7 @@ $("btn-start").onclick = async () => {
       isCustomRail: Boolean(selectedOffer.isCustomRail),
       railTimingPolicy: timingPolicy,
       winMins: Math.round(timingPolicy.arrivalWindowSec / 60),
-      takerCommitWindowMins: Number($("sel-commit-window").value || 60),
+      takerCommitWindowMins: Math.min(1440, Math.max(15, Number($("sel-commit-window").value || 60))),
       arbiterId: PINNED_ARBITER.id,
       arbiterPubHex: PINNED_ARBITER.pubHex,
       arbiterFeeAddress: PINNED_ARBITER.feeAddress,
@@ -2410,7 +2451,10 @@ $("btn-publish").onclick = async () => {
       minAccountAgeDays,
       operatingHours: hours,
       timezone: tz,
+      offerLifespanSec: Math.min(2592000, Math.max(300, Number(lifespan || 604800))),
+      publishedAtUnix: Math.floor(Date.now() / 1000),
       walletAddress,
+      expired: false,
       paused: false
     });
     saveMyPostedOffers(list);
@@ -2435,6 +2479,18 @@ function renderMyOffersList() {
   if (!box) return;
   box.textContent = "";
   const list = loadMyPostedOffers();
+  const nowSec = Math.floor(Date.now() / 1000);
+  let expiredDirty = false;
+  for (const item of list) {
+    const pubAt = Number(item.publishedAtUnix || item.createdAtUnix || 0);
+    const life = Math.min(2592000, Math.max(300, Number(item.offerLifespanSec || 2592000)));
+    if (!item.paused && pubAt > 0 && nowSec > pubAt + life) {
+      item.paused = true;
+      item.expired = true;
+      expiredDirty = true;
+    }
+  }
+  if (expiredDirty) saveMyPostedOffers(list);
   if (!list.length) {
     const p = document.createElement("p");
     p.className = "sub";
@@ -2452,7 +2508,10 @@ function renderMyOffersList() {
     title.appendChild(bdiNode(`${dirLabel} · ${item.currency} (${localizedMarginText(item.marginBps)})`));
     const statusChip = document.createElement("span");
     statusChip.className = `chip${item.paused ? " warn" : " fast"}`;
-    statusChip.textContent = item.paused ? tr("btn_pause", "Paused") : tr("status_online", "Active");
+    const capStatus = (s) => { const t = String(s || "").trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ""; };
+    statusChip.textContent = item.expired
+      ? tr("status_expired", "Expired")
+      : (item.paused ? capStatus(tr("arbiter_status_paused", "Paused")) : capStatus(tr("arbiter_status_active", "Active")));
     top.append(title, statusChip);
 
     const sub = document.createElement("span");
@@ -2472,6 +2531,10 @@ function renderMyOffersList() {
       const item = latest.find(x => x.id === id);
       if (!item || item.paused !== paused) return renderMyOffersList();
       item.paused = !paused;
+      if (!item.paused) {
+        item.expired = false;
+        item.publishedAtUnix = Math.floor(Date.now() / 1000);
+      }
       saveMyPostedOffers(latest);
       renderMyOffersList();
       try {
@@ -2492,6 +2555,7 @@ function renderMyOffersList() {
           allowFirstBuyZeroDeposit: Boolean(item.allowFirstBuyZeroDeposit),
           operatingHours: item.operatingHours || "Always available",
           timezone: item.timezone || "UTC",
+          offerLifespanSec: Math.min(2592000, Math.max(300, Number(item.offerLifespanSec || 604800))),
           marginBps: item.marginBps,
           depositBps: item.depositBps,
           arbiterPubHex: PINNED_ARBITER.pubHex,
@@ -2585,13 +2649,13 @@ function renderMyTradesList() {
 function humanTradeStateLabel(t) {
   if (!t) return "";
   if (t.awaitingMakerAccept) return tr("room_incoming_req", "Incoming trade request");
-  if (t.state === "DECLINED_BY_MAKER") return tr("room_decline_btn", "Declined");
+  if (t.state === "DECLINED_BY_MAKER") return tr("status_declined", "Declined");
   if (!t.ceremony?.depositReady) return tr("room_step1", "1. Match");
   if (t.state === "AWAITING_ONCHAIN_DEPOSIT") return tr("room_step2", "2. Lock XMR");
-  if (t.state === "DEPOSIT_LOCKED_10_CONFS" || t.state === "FIAT_MARKED_SENT" || t.state === "FIAT_RECEIVED_HOLD_ACTIVE" || t.state === "FIAT_RECEIVED_READY_TO_RELEASE") {
+  if (t.state === "DEPOSIT_LOCKED_10_CONFS" || t.state === "FIAT_MARKED_SENT" || t.state === "FIAT_RECEIVED_HOLD_ACTIVE" || t.state === "FIAT_RECEIVED_READY_TO_RELEASE" || t.state === "PRE_PAYMENT_NAME_MISMATCH" || t.state === "EXPIRED_REFUND_UNLOCKED") {
     return tr("room_step3", "3. Payment");
   }
-  if (t.state === "DISPUTED") return tr("udl_open_dispute", "Open Dispute");
+  if (t.state === "DISPUTED") return tr("arbiter_desk_dispute", "Dispute");
   return tr("room_step4", "4. Complete");
 }
 
@@ -2647,9 +2711,20 @@ function updateLiveRoomTimers(rec = activeTrade) {
   }
   if (roomStepNumber(rec, dkgDone) === 3) {
     const gate = evaluateHoldAndDisputeGate(rec, nowSec);
+    const payDl = Number(rec.arrivalDeadlineUnix ?? rec.paymentDeadlineUnix ?? 0);
+    const canCancelUnpaidStep3 = !rec.cancelLocked && !gate.fundsReceived && (
+      (rec.state === "DEPOSIT_LOCKED_10_CONFS" && payDl > 0 && nowSec > payDl)
+      || rec.state === "EXPIRED_REFUND_UNLOCKED"
+      || rec.state === "EXPIRED_UNPAID_CANCELABLE"
+    );
+    $("btn-step3-cancel-refund")?.classList.toggle("hidden", !canCancelUnpaidStep3);
     const tBox = $("room-timer-box");
     let label;
-    if (!gate.fundsReceived) {
+    if (canCancelUnpaidStep3) {
+      label = "Payment window expired without buyer marking payment sent. You may cancel and return deposits.";
+    } else if (!gate.fundsReceived && gate.buyerSilenceEscalation) {
+      label = "Funds arrival window elapsed with no seller confirmation. You may open a dispute.";
+    } else if (!gate.fundsReceived) {
       label = `Timer 1 (Funds Arrival Window): ${formatCountdown(gate.timer1RemainingSec)} remaining for seller to receive funds.`;
     } else if (gate.holdActive) {
       label = `Timer 2 (4-Day Hold Window): ${formatCountdown(gate.timer2RemainingSec)} remaining before hold ends.`;
@@ -2666,8 +2741,51 @@ function updateLiveRoomTimers(rec = activeTrade) {
   }
 }
 
+let renderedRoomTradeId = null;
+function isTradeChatReady(rec) {
+  return Boolean(
+    rec
+    && !rec.awaitingMakerAccept
+    && rec.state !== "DECLINED_BY_MAKER"
+    && rec.contract
+    && rec.contractDigestHex
+    && rec.localRoomSeedHex
+  );
+}
+function attachDisputeRulingWatcher(rec) {
+  if (!rec || !rec.disputed || rec.arbiterRuling || rec._unsubRuling) return;
+  if (!rec.localRoomSeedHex || !rec.localRoomPubHex || !rec.contract) return;
+  void import("./lib/arbiter_desk.mjs").then((desk) => {
+    if (!rec.disputed || rec.arbiterRuling || rec._unsubRuling) return;
+    const rClient = new NostrRelayClient({ relays: relayList() });
+    rec._unsubRuling = desk.subscribeArbiterRuling({
+      client: rClient,
+      tradeId: rec.tradeId,
+      localRoomSeedHex: rec.localRoomSeedHex,
+      localRoomPubHex: rec.localRoomPubHex,
+      contract: rec.contract,
+      contractDigestHex: rec.contractDigestHex,
+      groupPubHex: rec.ceremony?.groupPubHex || null,
+      depositAddress: rec.ceremony?.depositAddress || null,
+      depositInputsHex: rec.depositInputsHex || null,
+      signer: ceremonySigner,
+      onRuling: async (ruling) => {
+        rec.arbiterRuling = ruling;
+        rec.updatedAtUnix = Math.floor(Date.now() / 1000);
+        await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+        if (activeTrade?.tradeId === rec.tradeId) renderRoom(rec);
+      }
+    });
+  }).catch(() => {});
+}
 function renderRoom(rec) {
   if (!rec) return;
+  if (renderedRoomTradeId !== rec.tradeId) {
+    renderedRoomTradeId = rec.tradeId;
+    if ($("chk-seller-name-match")) {
+      $("chk-seller-name-match").checked = Boolean(rec.nameMatchConfirmed);
+    }
+  }
   $("room-onion-backup").classList.toggle("hidden", !isOnionHost);
   const c = rec.ceremony || {};
   const es = rec.escrowSummary;
@@ -2702,8 +2820,13 @@ function renderRoom(rec) {
     summaryRow(tr("lbl_sec_deposit", "Refundable Security Deposit"), rec.isTier0 ? "0% (First-buy zero deposit)" : `${Math.round(Number(rec.depositBps || 1500) / 100)}%`),
     summaryRow(tr("take_commit_lbl", "Commit Window"), `${rec.takerCommitWindowMins || 60} min`)
   );
-  $("btn-toggle-chat")?.classList.toggle("hidden", !dkgDone);
-  if (!dkgDone) $("room-chat-panel")?.classList.add("hidden");
+  const chatReady = isTradeChatReady(rec);
+  $("btn-toggle-chat")?.classList.toggle("hidden", !chatReady);
+  $("room-chat-panel")?.classList.toggle("hidden", !chatReady || Boolean(rec.chatPanelCollapsed));
+  if (chatReady && !rec.chatPanelCollapsed && Number(rec.unreadCount || 0) > 0) {
+    rec.unreadCount = 0;
+    void journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+  }
   $("room-maker-decision")?.classList.toggle("hidden", !Boolean(rec.awaitingMakerAccept && rec.pendingProposal));
   $("btn-cancel-match")?.classList.toggle("hidden", Boolean(dkgDone || (rec.awaitingMakerAccept && rec.pendingProposal)));
   if (rec.outboundPacket) {
@@ -2789,8 +2912,11 @@ function renderRoom(rec) {
     if (rec.state === "RELEASED_2_OF_3") renderReviewForm(rec.tradeId);
   }
 
-  if (dkgDone && rec.contract && rec.contractDigestHex) {
+  if (chatReady) {
     void ensureTradeChatSession(rec);
+  }
+  if (rec.disputed && !rec.arbiterRuling) {
+    attachDisputeRulingWatcher(rec);
   }
   renderChatLog(rec);
 }
@@ -2798,8 +2924,9 @@ function renderRoom(rec) {
 $("btn-toggle-chat").onclick = () => {
   const panel = $("room-chat-panel");
   panel.classList.toggle("hidden");
-  if (!panel.classList.contains("hidden") && activeTrade) {
-    activeTrade.unreadCount = 0;
+  if (activeTrade) {
+    activeTrade.chatPanelCollapsed = panel.classList.contains("hidden");
+    if (!activeTrade.chatPanelCollapsed) activeTrade.unreadCount = 0;
     void journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
     updateNavBadges();
   }
@@ -2821,18 +2948,23 @@ $("btn-accept-trade").onclick = async () => {
     rememberWallet(addr);
 
     if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+    const proposalSnap = activeTrade.pendingProposal;
+    const initiatorRoomPub = proposalSnap?.initiatorRoomPubHex || "";
     activeTrade.awaitingMakerAccept = false;
+    activeTrade.chatPanelCollapsed = false;
+    activeTrade.updatedAtUnix = Math.floor(Date.now() / 1000);
     activeTrade.state = "AWAITING_ONCHAIN_DEPOSIT";
     activeTrade.banner = tr("room_deriving_escrow", "Accepted. Deriving 2-of-3 escrow address...");
     const res = await arbiterDeskMod.completeAndRunLiveDkg({
       activeTrade,
-      packet: activeTrade.pendingProposal,
+      packet: proposalSnap,
       nostrPubHex: nostrIdentityPubHex,
       signDigest: signWorkerDigest,
       signer: ceremonySigner,
       relays: relayList(),
       journal
     });
+    activeTrade.pendingProposal = null;
     await syncBackgroundWatcher();
     if (!activeTrade.protocolBucketPayload) {
       const bktNow = bestBucketForOffer(
@@ -2843,14 +2975,14 @@ $("btn-accept-trade").onclick = async () => {
       );
       if (bktNow) activeTrade.protocolBucketPayload = buildProtocolPaymentPayload({ bucket: bktNow, currency: activeTrade.code });
     }
-    if (res.packet && activeTrade.pendingProposal.initiatorRoomPubHex) {
+    if (res.packet && initiatorRoomPub) {
       const replyPayload = {
         ...res.packet,
         accepterBucketPayload: activeTrade.protocolBucketPayload || null
       };
       const giftEv = await arbiterDeskMod.wrapGiftPacket({
         payload: replyPayload,
-        toPubHex: activeTrade.pendingProposal.initiatorRoomPubHex,
+        toPubHex: initiatorRoomPub,
         signer: ceremonySigner
       });
       const client = backgroundWatcher?.client || new NostrRelayClient({ relays: relayList() });
@@ -2959,7 +3091,44 @@ $("btn-copy-escrow-amt").onclick = () => {
 $("btn-flag-mismatch").onclick = async () => {
   if (!activeTrade) return;
   try {
-    flagPrePaymentNameMismatch(activeTrade, Math.floor(Date.now() / 1000), activeTrade.ceremony?.role || "BUYER");
+    const flaggedAt = Math.floor(Date.now() / 1000);
+    const peerRoomPub = activeTrade.ceremony?.roleIndex === ROLE_INDEX.BUYER
+      ? activeTrade.contract?.sellerRoomPubHex
+      : activeTrade.contract?.buyerRoomPubHex;
+    if (peerRoomPub && /^[0-9a-f]{64}$/i.test(peerRoomPub)) {
+      if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+      const bodyStr = JSON.stringify({
+        format: "monerosouk-prepay-mismatch-v1",
+        tradeId: activeTrade.tradeId,
+        contractDigestHex: activeTrade.contractDigestHex || "",
+        flaggedAt
+      });
+      const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyStr));
+      const sigHex = await signWorkerDigest(bytesToHex(new Uint8Array(digestBytes)));
+      const giftEv = await arbiterDeskMod.wrapGiftPacket({
+        payload: {
+          format: "monerosouk-prepay-mismatch-v1",
+          tradeId: activeTrade.tradeId,
+          contractDigestHex: activeTrade.contractDigestHex || "",
+          flaggedAt,
+          sigHex
+        },
+        toPubHex: peerRoomPub,
+        signer: ceremonySigner
+      });
+      const client = backgroundWatcher?.client || new NostrRelayClient({ relays: relayList() });
+      try {
+        const pubRes = await client.publish(giftEv);
+        if (pubRes && typeof pubRes.relaysSent === "number" && pubRes.relaysSent < 1) {
+          throw new Error("Could not reach relays to notify seller. Check your connection and try again.");
+        }
+      } finally {
+        if (!backgroundWatcher?.client) client.close();
+      }
+    }
+    flagPrePaymentNameMismatch(activeTrade, flaggedAt, activeTrade.ceremony?.role || "BUYER");
+    activeTrade.banner = "Name mismatch flagged and sent to seller. Waiting for seller to return deposit or open dispute.";
+    activeTrade.updatedAtUnix = flaggedAt;
     await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
     renderRoom(activeTrade);
   } catch (err) { alert(err.message); }
@@ -3279,11 +3448,17 @@ $("btn-cancel-refund").onclick = async () => {
     return alert("Cancel is locked after payment is marked sent.");
   }
   const now = Math.floor(Date.now() / 1000);
-  if (activeTrade.state === "DEPOSIT_LOCKED_10_CONFS" && Number.isFinite(Number(activeTrade.paymentDeadlineUnix)) && now > activeTrade.paymentDeadlineUnix) {
+  const payDl = Number(activeTrade.arrivalDeadlineUnix ?? activeTrade.paymentDeadlineUnix ?? 0);
+  if (activeTrade.state === "DEPOSIT_LOCKED_10_CONFS" && payDl > 0 && now > payDl) {
+    activeTrade.paymentDeadlineUnix = payDl;
     cancelExpiredUnpaidTrade(activeTrade, now);
+    await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
   }
   await executeEscrowSettlement("CANCEL_REFUND");
 };
+if ($("btn-step3-cancel-refund")) {
+  $("btn-step3-cancel-refund").onclick = () => $("btn-cancel-refund").onclick();
+}
 
 $("btn-dispute").onclick = async () => {
   if (!activeTrade) return;
@@ -3291,39 +3466,22 @@ $("btn-dispute").onclick = async () => {
   if (isBuyer) {
     const gate = evaluateHoldAndDisputeGate(activeTrade, Math.floor(Date.now() / 1000));
     if (!gate.buyerCanOpenNonReleaseDispute) {
-      return alert("Disputes unlock after the 4-day hold timer finishes.");
+      return alert("Disputes unlock once the seller confirms funds received and the 4-day hold ends, or once the funds arrival window elapses with no seller confirmation.");
     }
   }
   try {
+    const desk = await import("./lib/arbiter_desk.mjs");
+    await desk.sendDisputeTicket({ activeTrade, signer: ceremonySigner, relays: relayList(), signDigest: signWorkerDigest });
     activeTrade.feeRouting = "ARBITER";
     activeTrade.disputed = true;
     activeTrade.state = "DISPUTED";
+    activeTrade.updatedAtUnix = Math.floor(Date.now() / 1000);
     await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
-    const desk = await import("./lib/arbiter_desk.mjs");
-    await desk.sendDisputeTicket({ activeTrade, signer: ceremonySigner, relays: relayList(), signDigest: signWorkerDigest });
-    const chat = await ensureTradeChatSession(activeTrade);
-    if (chat) await chat.escalateToDispute({ reason: "Dispute opened" });
-    if (activeTrade.localRoomSeedHex && activeTrade.localRoomPubHex && activeTrade.contract) {
-      const rClient = new NostrRelayClient({ relays: relayList() });
-      if (activeTrade._unsubRuling) { try { activeTrade._unsubRuling(); } catch (_) {} }
-      activeTrade._unsubRuling = desk.subscribeArbiterRuling({
-        client: rClient,
-        tradeId: activeTrade.tradeId,
-        localRoomSeedHex: activeTrade.localRoomSeedHex,
-        localRoomPubHex: activeTrade.localRoomPubHex,
-        contract: activeTrade.contract,
-        contractDigestHex: activeTrade.contractDigestHex,
-        groupPubHex: activeTrade.ceremony?.groupPubHex || null,
-        depositAddress: activeTrade.ceremony?.depositAddress || null,
-        depositInputsHex: activeTrade.depositInputsHex || null,
-        signer: ceremonySigner,
-        onRuling: async (ruling) => {
-          activeTrade.arbiterRuling = ruling;
-          await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
-          renderRoom(activeTrade);
-        }
-      });
-    }
+    try {
+      const chat = await ensureTradeChatSession(activeTrade);
+      if (chat) await chat.escalateToDispute({ reason: "Dispute opened" });
+    } catch (_) {}
+    attachDisputeRulingWatcher(activeTrade);
     renderRoom(activeTrade);
   } catch (err) {
     alert(err.message);
@@ -3474,7 +3632,12 @@ function renderChatLog(rec) {
 }
 
 async function ensureTradeChatSession(rec) {
-  if (activeChatSession && activeChatSession.tradeId === rec.tradeId) return activeChatSession;
+  if (activeChatSession && activeChatSession.tradeId === rec.tradeId) {
+    const arbPeerNow = rec.ceremony?.peers?.find((p) => Number(p.role) === 3) || null;
+    if (arbPeerNow?.roomPubHex) activeChatSession.arbiterRoomPubHex = String(arbPeerNow.roomPubHex).toLowerCase();
+    if (rec.disputed) activeChatSession.disputed = true;
+    return activeChatSession;
+  }
   closeTradeChatSession();
   const relays = relayList();
   if (!relays.length || !rec.contract || !rec.contractDigestHex || !rec.localRoomSeedHex) return null;
@@ -4133,9 +4296,13 @@ $("btn-export-nym").onclick = async () => {
     if (!passphrase || passphrase.length < 8) throw new Error("Passphrase must be at least 8 characters.");
     const { encryptNymBackup } = await import("./lib/seed_backup.mjs");
     const box = await encryptNymBackup({ seedHex: res.seedHex, pubHex: nostrIdentityPubHex || "", passphrase });
-    lsSet("xmr_seed_backed_up", "1");
     const slug = formatAnonNym(nostrIdentityPubHex || "").handle;
-    saveJsonDownload(`monerosouk-${slug}.backup.json`, JSON.stringify(box, null, 2) + "\n");
+    const saved = await saveJsonDownload(`monerosouk-${slug}.backup.json`, JSON.stringify(box, null, 2) + "\n");
+    if (!saved) {
+      $("out-nym-backup").textContent = "Backup export canceled.";
+      return;
+    }
+    lsSet("xmr_seed_backed_up", "1");
     $("out-nym-backup").textContent = "Backup exported.";
   } catch (err) {
     $("out-nym-backup").textContent = err.message;
@@ -4492,7 +4659,7 @@ async function handleIncomingMakerProposal(packet) {
     jitter.exactAmountToSend = Number(Number(core.fiatAmount).toFixed(meta.decimals));
   }
 
-  const commitWinMins = Math.min(240, Math.max(15, Number(core.takerCommitWindowMins || 60)));
+  const commitWinMins = Math.min(1440, Math.max(15, Number(core.takerCommitWindowMins || 60)));
   const walletAddr = matchedOffer.walletAddress || loadSavedWallets()[0]?.address || "";
   const escrow = computeDualDepositEscrow({
     principalPiconero: BigInt(core.amountAtomic),
@@ -4633,6 +4800,32 @@ async function handleWatchedRoomPacket(rec, msg, ev) {
     return;
   }
 
+  if (msg.format === "monerosouk-prepay-mismatch-v1" && String(msg.tradeId) === rec.tradeId) {
+    if (rec.state !== "DEPOSIT_LOCKED_10_CONFS" || rec.cancelLocked || rec.ceremony?.roleIndex !== ROLE_INDEX.SELLER) return;
+    if (!/^[0-9a-f]{64}$/i.test(rec.counterpartyPubHex) || !/^[0-9a-f]{128}$/i.test(String(msg.sigHex || ""))) return;
+    const bodyStr = JSON.stringify({
+      format: "monerosouk-prepay-mismatch-v1",
+      tradeId: rec.tradeId,
+      contractDigestHex: rec.contractDigestHex || "",
+      flaggedAt: Number(msg.flaggedAt || 0)
+    });
+    const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyStr));
+    const ok = await ceremonySigner("BIP340_VERIFY", {
+      pubHex: rec.counterpartyPubHex.toLowerCase(),
+      msgHex: bytesToHex(new Uint8Array(digestBytes)),
+      sigHex: String(msg.sigHex).toLowerCase()
+    });
+    if (!ok || !ok.valid) return;
+    flagPrePaymentNameMismatch(rec, Number(msg.flaggedAt || Math.floor(Date.now() / 1000)), "BUYER");
+    rec.updatedAtUnix = Math.floor(Date.now() / 1000);
+    rec.unreadCount = Number(rec.unreadCount || 0) + 1;
+    await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+    updateNavBadges();
+    notifyUserTradeEvent("MoneroSouk", `Name mismatch flagged (${rec.tradeId})`, rec.tradeId);
+    if (activeTrade?.tradeId === rec.tradeId) renderRoom(rec);
+    return;
+  }
+
   if (msg.format === arbiterDeskMod.CONTRACT_SIGNED_FORMAT && msg.contract?.tradeId === rec.tradeId) {
     if (rec.awaitingMakerAccept || rec._dkgRunning || rec.ceremony?.depositReady) return;
     if (msg.accepterBucketPayload && !rec.peerBucketPayload) {
@@ -4641,6 +4834,8 @@ async function handleWatchedRoomPacket(rec, msg, ev) {
       } catch (_) {}
     }
     rec._dkgRunning = true;
+    rec.chatPanelCollapsed = false;
+    rec.updatedAtUnix = Math.floor(Date.now() / 1000);
     rec.banner = tr("room_deriving_escrow", "Accepted. Deriving 2-of-3 escrow address...");
     if (activeTrade?.tradeId === rec.tradeId) renderRoom(rec);
     try {
@@ -4651,7 +4846,10 @@ async function handleWatchedRoomPacket(rec, msg, ev) {
         signDigest: signWorkerDigest,
         signer: ceremonySigner,
         relays: relayList(),
-        journal
+        journal,
+        onContractAccepted: (t) => {
+          if (activeTrade?.tradeId === t.tradeId) renderRoom(t);
+        }
       });
       rec.dkgCompletedAtUnix = Math.floor(Date.now() / 1000);
       rec.depositDeadlineUnix = rec.dkgCompletedAtUnix + Math.max(15, Number(rec.takerCommitWindowMins || 60)) * 60;
@@ -4834,6 +5032,19 @@ async function bootApp() {
     if (!snap || !snap.tradeId) continue;
     if (snap.state === "RELEASED_2_OF_3" || snap.state === "REFUNDED_0_FEE") continue;
     if ((snap.awaitingMakerAccept || snap.state === "AWAITING_MAKER_DECISION") && nowBootSec > Number(snap.requestExpiresAtUnix || (Number(snap.createdAtUnix || 0) + 3600))) {
+      await journal.clearTrade(snap.tradeId);
+      continue;
+    }
+    const lastChatTs = Array.isArray(snap.chatMessages) && snap.chatMessages.length
+      ? Math.max(...snap.chatMessages.map((m) => Number(m?.createdAt || 0)))
+      : 0;
+    const lastActSec = Math.max(Number(snap.updatedAtUnix || 0), Number(snap.dkgCompletedAtUnix || 0), Number(snap.createdAtUnix || 0), lastChatTs);
+    const isUnfunded = !snap.depositTxid && !snap.buyerDepositTxid && (
+      snap.state === "AWAITING_ONCHAIN_DEPOSIT"
+      || snap.state === "DECLINED_BY_MAKER"
+      || snap.awaitingMakerAccept
+    );
+    if (isUnfunded && lastActSec > 0 && nowBootSec - lastActSec > OFFER_MAX_LIFESPAN_SEC) {
       await journal.clearTrade(snap.tradeId);
       continue;
     }

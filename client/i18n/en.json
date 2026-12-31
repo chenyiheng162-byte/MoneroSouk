@@ -236,6 +236,8 @@
   "shelf_payments": "Payment Methods and Wallets",
   "side_buy": "Buy Monero",
   "side_sell": "Sell Monero",
+  "status_declined": "Declined",
+  "status_expired": "Expired",
   "status_offline": "Offline",
   "status_online": "Connected",
   "tab_make": "Post Offer",

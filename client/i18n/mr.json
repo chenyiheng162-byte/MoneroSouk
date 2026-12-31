@@ -236,6 +236,8 @@
   "shelf_payments": "पेमेंट पद्धती आणि वॉलेट्स",
   "side_buy": "मोनेरो खरेदी करा",
   "side_sell": "मोनेरो विका",
+  "status_declined": "नाकारले",
+  "status_expired": "मुदत संपली",
   "status_offline": "ऑफलाइन",
   "status_online": "जोडलेले",
   "tab_make": "ऑफर पोस्ट करा",
