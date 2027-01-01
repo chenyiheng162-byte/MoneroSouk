@@ -6476,6 +6476,43 @@ test("Offer lifespan survives editing and publishing, then resets for a new offe
   assert.equal(field.value, "604800");
 });
 
+async function paymentPicker() {
+  const { runInNewContext } = await import("node:vm");
+  const fields = {};
+  const $ = id => fields[id] ??= { value: "", classList: { add() {}, remove() {} } };
+  $("pm-currency").value = "EUR";
+  const box = $("pm-multi-cur-box"), inputs = new Map();
+  Object.assign(box, {
+    dataset: {}, appendChild(label) { inputs.set(label.input.value, label.input); },
+    querySelectorAll: () => [...inputs.values()].filter(input => input.checked)
+  });
+  Object.defineProperty(box, "textContent", { set() { inputs.clear(); } });
+  const picker = runInNewContext(
+    appBlock("function currenciesForMultiFamily", "function normBucketDetailsKey") +
+    appBlock("function syncPmMultiCurrencyUI", "function syncPmNamedFields") +
+    'function selected(rawRail) { const cur = $("pm-currency").value; ' +
+    appBlock('const fam = rawRail === "OTHER"', "const list = loadPaymentBuckets();") +
+    'return selectedCurs; } ({ selected, show: syncPmMultiCurrencyUI })', {
+      ...await import("../client/lib/receipt.mjs"), $, bdiNode: text => text,
+      catalog: JSON.parse(fs.readFileSync(path.join(ROOT, "client/data/rails.json"))),
+      document: { createElement: () => ({ append(input) { this.input = input; } }) }
+    });
+  return { inputs, show: picker.show, saved: name => [...picker.selected(name)] };
+}
+
+test("Payment service changes clear extra currencies but redraws retain them", async () => {
+  const { inputs, show, saved } = await paymentPicker();
+  show("Wise");
+  inputs.get("USD").checked = true;
+  show("Wise");
+  assert.deepEqual(saved("Wise"), ["EUR", "USD"]);
+  show("Revolut");
+  assert.deepEqual(saved("Revolut"), ["EUR"]);
+  inputs.get("USD").checked = true;
+  show("Wise");
+  assert.deepEqual(saved("Wise"), ["EUR"]);
+});
+
 test("Review drafts and pending submissions stay with their completed trade", async () => {
   const { runInNewContext } = await import("node:vm");
   const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");

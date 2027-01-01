@@ -3939,7 +3939,10 @@ function syncPmMultiCurrencyUI(railVal) {
   }
   const activeCur = $("pm-currency")?.value || "EUR";
   const supported = currenciesForMultiFamily(fam);
-  const prevChecked = new Set([...(box.querySelectorAll?.("input[type=checkbox]:checked") || [])].map((i) => i.value));
+  const prevChecked = new Set(box.dataset.family === fam
+    ? [...(box.querySelectorAll?.("input[type=checkbox]:checked") || [])].map((i) => i.value)
+    : []);
+  box.dataset.family = fam;
   box.textContent = "";
   for (const code of supported) {
     const lbl = document.createElement("label");
