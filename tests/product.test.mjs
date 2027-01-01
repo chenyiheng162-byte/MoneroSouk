@@ -9114,3 +9114,41 @@ test("Seller receipt crosses the room watcher once and starts the buyer's local 
   assert.equal(await deliver(body, restored), false);
   assert.equal(restored.holdReleaseUnix, seller.holdReleaseUnix);
 });
+
+test("Starter contract caps payment initiation while the rail still governs arrival and cancellation", async () => {
+  const p = await import("../client/lib/protocol.mjs");
+  const desk = await import("../client/lib/arbiter_desk.mjs");
+  const abi = await (await import("../client/lib/wasm_signer_runtime.mjs")).ensureSignerAbi();
+  const signer = async (op, data) => abi.call(op, data);
+  const identity = (skHex) => ({ signer, nostrPubHex: abi.call("SECP_XONLY_PUB", { skHex }).pubHex,
+    signDigest: async (msgHex) => abi.call("BIP340_SIGN", { skHex, msgHex, auxHex: "12".repeat(32) }).sigHex });
+  const buyer = identity("11".repeat(32)), seller = identity("22".repeat(32));
+  for (const rail of ["USDC", "SEPA Instant", "Bank Transfer", "Cash by Mail"]) {
+    const policy = p.getRailTimingPolicy(rail);
+    const base = { tradeId: "starter", offerEventId: "order", isTier0: true, depositBps: 1500,
+      principalPiconero: "100000000000", winMins: policy.arrivalWindowSec / 60, rail: { name: rail },
+      receiveAddress: MAINNET_RECIPIENT, arbiterPubHex: identity("33".repeat(32)).nostrPubHex };
+    const taker = { ...base, roleIndex: 1 };
+    const packet = await desk.buildContractProposal({ activeTrade: taker, ...buyer });
+    const half = await desk.completeAndRunLiveDkg({ activeTrade: { ...base, roleIndex: 2 }, packet, ...seller });
+    assert.equal(packet.paymentWindowSec, 1800);
+    await assert.rejects(desk.completeAndRunLiveDkg({ activeTrade: taker,
+      packet: { ...half.packet, contract: { ...half.contract, paymentWindowSec: 1799 } }, ...buyer }),
+      /CONTRACT_PAYMENT_WINDOW_MISMATCH/);
+    assert.equal(half.contract.paymentWindowSec, 1800);
+    assert.throws(() => p.canonicalDualDepositContract({ ...half.contract, paymentWindowSec: 1801 }), /BAD_TIER0_WINDOW/);
+    await assert.rejects(desk.completeAndRunLiveDkg({ activeTrade: taker, packet: half.packet, ...buyer }), /NO_RELAYS_CONFIGURED/);
+    assert.ok(taker.contractSignatures.buyer && taker.contractSignatures.seller);
+    taker.state = "AWAITING_ONCHAIN_DEPOSIT";
+    p.activateTwoStagePaymentWindow(taker, 1000, rail);
+    assert.equal(taker.paymentDeadlineUnix, 2800);
+    assert.equal(taker.arrivalDeadlineUnix, 1000 + policy.arrivalWindowSec);
+    assert.throws(() => p.markPaymentSentAndLockCancel(taker, 2801), /PAYMENT_WINDOW_EXPIRED/);
+    assert.throws(() => p.cancelExpiredUnpaidTrade(taker, 2801), /PAYMENT_WINDOW_ACTIVE/);
+    p.markPaymentSentAndLockCancel(taker, 2800);
+    p.markFiatReceivedStartHold(taker, 3000, "SELLER", { nameMatchConfirmed: true });
+    assert.equal(taker.holdReleaseUnix, 3000 + policy.clawbackHoldSec);
+    const normal = await desk.buildContractProposal({ activeTrade: { ...base, roleIndex: 1, isTier0: false }, ...buyer });
+    assert.equal(normal.paymentWindowSec, policy.arrivalWindowSec);
+  }
+});

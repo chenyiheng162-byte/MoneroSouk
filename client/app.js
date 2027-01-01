@@ -1809,6 +1809,7 @@ $("btn-take-next-3").onclick = async () => {
       summaryRow(tr("lbl_you_get", "You receive"), selectedOffer.side === "MAKER_SELLS_XMR" ? `${fmtXmrDisplay(escrow.plans.happyRelease.primaryAmount)} XMR` : `${formatFiat(exactReviewFiat, meta.decimals)} ${cur}`),
       summaryRow(tr("lbl_sec_deposit", "Refundable Security Deposit"), `${fmtXmrDisplay(myDep)} XMR (${myDepBps / 100}%)`),
       summaryRow(tr("take_commit_lbl", "Response Window"), commitWinText),
+      ...(escrow.isTier0 ? [summaryRow("Time to mark payment sent after funding", `${escrow.paymentWindowMins} min`)] : []),
       summaryRow("Wallet", `${$("inp-dest").value.trim().slice(0, 10)}...${$("inp-dest").value.trim().slice(-6)}`)
     );
     showTakeStep(4);
@@ -2723,7 +2724,12 @@ function updateLiveRoomTimers(rec = activeTrade) {
     $("btn-step3-cancel-refund")?.classList.toggle("hidden", !canCancelUnpaidStep3);
     const tBox = $("room-timer-box");
     let label;
-    if (canCancelUnpaidStep3) {
+    if (rec.isTier0 && rec.ceremony.roleIndex === ROLE_INDEX.BUYER && rec.state === "DEPOSIT_LOCKED_10_CONFS" && !canCancelUnpaidStep3) {
+      const left = rec.paymentDeadlineUnix - nowSec;
+      $("btn-paid").disabled = left < 0;
+      label = left < 0 ? "Payment window closed. Do not send payment."
+        : `Send payment and mark it sent within ${formatCountdown(left)}.`;
+    } else if (canCancelUnpaidStep3) {
       label = "Payment window expired without buyer marking payment sent. You may cancel and return deposits.";
     } else if (!gate.fundsReceived && gate.buyerSilenceEscalation) {
       label = "Funds arrival window elapsed with no seller confirmation. You may open a dispute.";
@@ -2887,6 +2893,7 @@ function renderRoom(rec) {
     $("wrap-prepay-mismatch").classList.toggle("hidden", !prePay);
     $("wrap-seller-mismatch-resolve").classList.toggle("hidden", !(mismatchOpen && isSeller));
     $("btn-paid").classList.toggle("hidden", !(prePay && isBuyer));
+    if (!rec.isTier0) $("btn-paid").disabled = false;
 
     const canSellerMarkRcvd = isSeller && (rec.state === "DEPOSIT_LOCKED_10_CONFS" || rec.state === "FIAT_MARKED_SENT") && !gate.fundsReceived;
     $("wrap-seller-receive").classList.toggle("hidden", !(canSellerMarkRcvd || (isSeller && rec.receiptPending && !rec.disputed)));
@@ -3502,7 +3509,6 @@ $("btn-cancel-refund").onclick = async () => {
   const now = Math.floor(Date.now() / 1000);
   const payDl = Number(activeTrade.arrivalDeadlineUnix ?? activeTrade.paymentDeadlineUnix ?? 0);
   if (activeTrade.state === "DEPOSIT_LOCKED_10_CONFS" && payDl > 0 && now > payDl) {
-    activeTrade.paymentDeadlineUnix = payDl;
     cancelExpiredUnpaidTrade(activeTrade, now);
     await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
   }
