@@ -9020,3 +9020,97 @@ test("Seller follows buyer release retries despite clock skew and old relay roun
     });
   }
 });
+
+test("Seller receipt crosses the room watcher once and starts the buyer's local hold", async (t) => {
+  const { runInNewContext } = await import("node:vm");
+  const protocol = await import("../client/lib/protocol.mjs");
+  const chat = await import("../client/lib/trade_chat.mjs");
+  const desk = await import("../client/lib/arbiter_desk.mjs");
+  const abi = await (await import("../client/lib/wasm_signer_runtime.mjs")).ensureSignerAbi();
+  const signer = async (op, p) => abi.call(op, p);
+  const pub = (skHex) => abi.call("SECP_XONLY_PUB", { skHex }).pubHex;
+  const sign = (skHex) => async (msgHex) => abi.call("BIP340_SIGN", { skHex, msgHex, auxHex: "71".repeat(32) }).sigHex;
+  const sk = "23".repeat(32), buyerSeed = "34".repeat(32);
+  const now = Math.floor(Date.now() / 1000);
+  t.mock.timers.enable({ apis: ["Date"], now: now * 1000 });
+  const seller = { tradeId: "receipt", contractDigestHex: "aa".repeat(32),
+    contract: { tradeId: "receipt", sellerNostrPub: pub(sk), buyerRoomPubHex: pub(buyerSeed) },
+    createdAtUnix: now - 100,
+    state: "DEPOSIT_LOCKED_10_CONFS", confirmedAtUnix: now - 60, arrivalDeadlineUnix: now + 300,
+    ceremony: { roleIndex: 2 }, railTimingPolicy: { requiresNameMatch: true, clawbackHoldSec: 345600 } };
+  const buyer = { ...seller, ceremony: { roleIndex: 1 }, counterpartyPubHex: pub(sk), localRoomSeedHex: buyerSeed,
+    localRoomPubHex: pub(buyerSeed), state: "FIAT_MARKED_SENT", fiatMarkedSentAtUnix: now - 10 };
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const elements = {};
+  const $ = id => elements[id] ??= { checked: true };
+  let envelope, body;
+  const journal = new CrashSafeJournal();
+  const ctx = { ...protocol, $, activeTrade: seller, tradeChatMod: chat, ROLE_INDEX: { SELLER: 2, BUYER: 1 },
+    arbiterDeskMod: { ...desk, wrapGiftPacket: (opts) => { body = opts.payload; return desk.wrapGiftPacket(opts); } },
+    journal, signWorkerDigest: sign(sk), ceremonySigner: signer, alert: assert.fail, renderRoom() {},
+    backgroundWatcher: { client: { publish: async (ev) => { envelope = ev; } } } };
+  const start = app.indexOf('$("btn-funds-received").onclick');
+  runInNewContext(app.slice(start, app.indexOf("async function signWorkerDigest", start)), ctx);
+  await $("btn-funds-received").onclick();
+  assert.ok(envelope, "seller must publish an encrypted receipt");
+  const watcher = new chat.MultiRoomTradeWatcher({ signer, onRoomPacket: async (rec) => {
+    await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+  } });
+  const deliver = async (payload, rec = buyer) => watcher._handleRoomEvent(rec,
+    await desk.wrapGiftPacket({ payload, toPubHex: pub(buyerSeed), signer }));
+  for (const change of [{ sigHex: "ff".repeat(64) }, { tradeId: "another" },
+    { contractDigestHex: "bb".repeat(32) }, { receivedAt: now - 5 }, { nameMatchConfirmed: false }]) {
+    assert.equal(await deliver({ ...body, ...change }), false);
+  }
+  for (const receivedAt of [now - 1001, now + 901]) {
+    assert.equal(await deliver(await chat.signFundsReceived({ ...seller, fiatReceivedAtUnix: receivedAt }, sign(sk))), false);
+  }
+  for (const skew of [-600, 600]) {
+    const skewed = { ...buyer };
+    const msg = await chat.signFundsReceived({ ...seller, fiatReceivedAtUnix: now + skew }, sign(sk));
+    assert.equal(await deliver(msg, skewed), true, `seller clock offset ${skew}s`);
+    assert.equal(skewed.holdReleaseUnix, Math.max(skewed.fiatMarkedSentAtUnix, Math.min(now, msg.receivedAt)) + 345600);
+    assert.equal(await deliver(msg, skewed), false);
+  }
+  assert.equal(await deliver(await chat.signFundsReceived(seller, sign(buyerSeed))), false);
+  assert.equal(await deliver(body, { ...buyer, disputed: true }), false);
+  assert.equal(await deliver(body, { ...buyer, state: "RELEASED_2_OF_3" }), false);
+  assert.equal(await deliver(body, { ...buyer, ceremony: { roleIndex: 2 } }), false);
+  assert.equal(buyer.state, "FIAT_MARKED_SENT");
+  const instant = { ...buyer, railTimingPolicy: { requiresNameMatch: false, clawbackHoldSec: 0 } };
+  assert.equal(await deliver(body, instant), true);
+  assert.equal(instant.state, "FIAT_RECEIVED_READY_TO_RELEASE");
+  assert.equal(protocol.evaluateHoldAndDisputeGate(instant, now).buyerCanOpenNonReleaseDispute, true);
+  const instantSkewed = { ...buyer, railTimingPolicy: instant.railTimingPolicy };
+  const futureReceipt = await chat.signFundsReceived({ ...seller, fiatReceivedAtUnix: now + 600 }, sign(sk));
+  assert.equal(await deliver(futureReceipt, instantSkewed), true);
+  assert.equal(protocol.evaluateHoldAndDisputeGate(instantSkewed, now).buyerCanOpenNonReleaseDispute, true);
+  const laterBuyer = { ...buyer, confirmedAtUnix: now + 10, fiatMarkedSentAtUnix: now + 11 };
+  assert.equal(await deliver(body, laterBuyer), true, "each party verifies deposits on its own clock");
+  assert.equal(laterBuyer.holdReleaseUnix, laterBuyer.fiatMarkedSentAtUnix + 345600);
+  let subscribeCount = 0;
+  const incoming = { ...buyer, state: "AWAITING_ONCHAIN_DEPOSIT" };
+  watcher.ensureTransport = () => ({
+    subscribe() {
+      subscribeCount++;
+      return () => {};
+    }
+  });
+  await watcher.sync({ trades: [incoming] });
+  assert.equal(await watcher._handleRoomEvent(incoming, envelope), false);
+  incoming.state = "DEPOSIT_LOCKED_10_CONFS";
+  await watcher.sync({ trades: [incoming], refreshTradeId: incoming.tradeId });
+  assert.equal(subscribeCount, 2, "fetch room history again after verifying deposits");
+  assert.equal(await watcher._handleRoomEvent(incoming, envelope), true);
+  const earlierBuyer = { ...buyer, arrivalDeadlineUnix: now - 1 };
+  assert.equal(await deliver(body, earlierBuyer), true, "the seller's deadline governs its local confirmation");
+  const copies = await Promise.all([watcher._handleRoomEvent(buyer, envelope), deliver(body)]);
+  assert.deepEqual(copies.sort(), [false, true]);
+  assert.equal(buyer.holdReleaseUnix, seller.holdReleaseUnix);
+  assert.equal(buyer.state, "FIAT_RECEIVED_HOLD_ACTIVE");
+  assert.equal(protocol.evaluateHoldAndDisputeGate(buyer, now).buyerCanOpenNonReleaseDispute, false);
+  assert.equal(protocol.evaluateHoldAndDisputeGate(buyer, buyer.holdReleaseUnix).buyerCanOpenNonReleaseDispute, true);
+  const restored = (await journal.loadCheckpoint(buyer.tradeId)).snapshot;
+  assert.equal(await deliver(body, restored), false);
+  assert.equal(restored.holdReleaseUnix, seller.holdReleaseUnix);
+});

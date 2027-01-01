@@ -2889,7 +2889,7 @@ function renderRoom(rec) {
     $("btn-paid").classList.toggle("hidden", !(prePay && isBuyer));
 
     const canSellerMarkRcvd = isSeller && (rec.state === "DEPOSIT_LOCKED_10_CONFS" || rec.state === "FIAT_MARKED_SENT") && !gate.fundsReceived;
-    $("wrap-seller-receive").classList.toggle("hidden", !canSellerMarkRcvd);
+    $("wrap-seller-receive").classList.toggle("hidden", !(canSellerMarkRcvd || (isSeller && rec.receiptPending && !rec.disputed)));
     const needNameChk = Boolean(rec.railTimingPolicy?.requiresNameMatch);
     $("wrap-name-match-guard").classList.toggle("hidden", !needNameChk);
 
@@ -3157,18 +3157,41 @@ $("btn-claim-dep").onclick = async () => {
 };
 
 $("btn-funds-received").onclick = async () => {
-  if (!activeTrade) return;
+  const rec = activeTrade;
+  if (rec?.ceremony?.roleIndex !== ROLE_INDEX.SELLER || rec.disputed) return;
+  const button = $("btn-funds-received");
+  button.disabled = true;
   try {
-    const needName = Boolean(activeTrade.railTimingPolicy?.requiresNameMatch);
-    markFiatReceivedStartHold(activeTrade, Math.floor(Date.now() / 1000), "SELLER", {
-      nameMatchConfirmed: needName ? $("chk-seller-name-match").checked : true
+    if (!rec.receiptPending) {
+      const needName = Boolean(rec.railTimingPolicy?.requiresNameMatch);
+      markFiatReceivedStartHold(rec, Math.floor(Date.now() / 1000), "SELLER", {
+        nameMatchConfirmed: needName ? $("chk-seller-name-match").checked : true
+      });
+      rec.receiptPending = true;
+    }
+    await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+    if (!tradeChatMod) tradeChatMod = await import("./lib/trade_chat.mjs");
+    if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+    const payload = await tradeChatMod.signFundsReceived(rec, signWorkerDigest);
+    const gift = await arbiterDeskMod.wrapGiftPacket({
+      payload, toPubHex: rec.contract.buyerRoomPubHex, signer: ceremonySigner
     });
-    await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
-    renderRoom(activeTrade);
+    const shared = backgroundWatcher?.client;
+    const client = shared || new NostrRelayClient({ relays: relayList() });
+    try {
+      await client.publish(gift);
+    } finally {
+      if (!shared) client.close();
+    }
+    rec.receiptPending = false;
+    await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
   } catch (err) {
     alert(err.message === "SELLER_NAME_MATCH_CONFIRMATION_REQUIRED"
       ? "Tick the bank sender name-match confirmation box first, or open a dispute if the name does not match."
-      : err.message);
+      : rec.receiptPending ? "Could not send confirmation. Tap Funds Received again to retry." : err.message);
+  } finally {
+    button.disabled = false;
+    if (activeTrade === rec) renderRoom(rec);
   }
 };
 
@@ -3282,8 +3305,12 @@ $("btn-conf").onclick = async () => {
     }
     activateTwoStagePaymentWindow(activeTrade, Math.floor(Date.now() / 1000), activeTrade.isCustomRail ? `CUSTOM: ${activeTrade.rail.name}` : activeTrade.rail.name);
     activeTrade.banner = null;
+    const confirmedTrade = activeTrade;
     await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
-    renderRoom(activeTrade);
+    if (confirmedTrade.ceremony.roleIndex === ROLE_INDEX.BUYER) {
+      void syncBackgroundWatcher(confirmedTrade.tradeId);
+    }
+    if (activeTrade === confirmedTrade) renderRoom(confirmedTrade);
   } catch (err) {
     alert(err.message);
     renderRoom(activeTrade);
@@ -4807,6 +4834,15 @@ async function handleIncomingMakerProposal(packet) {
 async function handleWatchedRoomPacket(rec, msg, ev) {
   if (!rec || !msg || typeof msg !== "object") return;
   if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+
+  if (msg.format === tradeChatMod?.FUNDS_RECEIVED_FORMAT) {
+    rec.unreadCount = Number(rec.unreadCount || 0) + 1;
+    await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
+    updateNavBadges();
+    notifyUserTradeEvent("MoneroSouk", `Seller confirmed receipt (${rec.tradeId})`, rec.tradeId);
+    if (activeTrade === rec) renderRoom(rec);
+    return;
+  }
 
   if (msg.format === arbiterDeskMod.DECLINE_FORMAT && String(msg.tradeId) === rec.tradeId) {
     if (!/^[0-9a-f]{64}$/i.test(rec.counterpartyPubHex) || !/^[0-9a-f]{128}$/i.test(String(msg.sigHex || ""))) return;

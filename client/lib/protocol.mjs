@@ -1066,7 +1066,9 @@ export function resolvePrePaymentNameMismatch(tradeRecord, nowUnixSec, sellerDec
   return tradeRecord;
 }
 
-export function markFiatReceivedStartHold(tradeRecord, nowUnixSec, actorRole = null, { nameMatchConfirmed = false } = {}) {
+export function markFiatReceivedStartHold(tradeRecord, nowUnixSec, actorRole = null, {
+  nameMatchConfirmed = false, verifiedPeerReceipt = false
+} = {}) {
   if (tradeRecord.state !== "DEPOSIT_LOCKED_10_CONFS" && tradeRecord.state !== "FIAT_MARKED_SENT") {
     throw new Error(`INVALID_TRANSITION: Cannot mark funds received from [${tradeRecord.state}].`);
   }
@@ -1076,7 +1078,8 @@ export function markFiatReceivedStartHold(tradeRecord, nowUnixSec, actorRole = n
   }
   const now = Number(nowUnixSec);
   const arrivalDeadline = Number(tradeRecord.arrivalDeadlineUnix ?? tradeRecord.paymentDeadlineUnix);
-  if (Number.isFinite(arrivalDeadline) && now > arrivalDeadline) {
+  // A verified seller receipt was already subject to the seller's local arrival window.
+  if (!verifiedPeerReceipt && Number.isFinite(arrivalDeadline) && now > arrivalDeadline) {
     throw new Error("FUNDS_ARRIVAL_WINDOW_EXPIRED");
   }
   const policy = tradeRecord.railTimingPolicy || getRailTimingPolicy(tradeRecord.rail || "");
