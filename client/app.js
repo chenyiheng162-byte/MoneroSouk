@@ -2008,6 +2008,11 @@ function startCreateOfferWizard(existing = null) {
     $("mk-custom-details").value = existing.customDetails || "";
   }
 
+  const lifespan = $("mk-lifespan");
+  const options = [...lifespan.options];
+  const saved = options.find((option) => option.value === String(existing?.offerLifespanSec));
+  lifespan.value = (saved || options.find((option) => option.defaultSelected))?.value || "604800";
+
   const hours = existing?.operatingHours;
   const always = !hours || hours === "Always available";
   $("chk-hours-always").checked = always;
