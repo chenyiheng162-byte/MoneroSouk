@@ -2901,7 +2901,9 @@ function renderRoom(rec) {
       rec.disputed && rec.arbiterRuling && Array.isArray(rec.arbiterRuling.coalition)
       && rec.arbiterRuling.coalition.includes(rec.ceremony?.roleIndex)
     );
-    $("btn-release").classList.toggle("hidden", !((isSeller && gate.fundsReceived) || hasWinningRuling));
+    const canRelease = rec.disputed ? hasWinningRuling
+      : (isBuyer && (rec.state === "FIAT_MARKED_SENT" || gate.fundsReceived)) || (isSeller && gate.fundsReceived);
+    $("btn-release").classList.toggle("hidden", !canRelease);
   }
 
   // Step 4: Complete & Endorsement
@@ -3298,8 +3300,19 @@ $("btn-paid").onclick = async () => {
   } catch (err) { alert(err.message); }
 };
 
+const signingTrades = new Set();
 async function executeEscrowSettlement(mode = null) {
-  if (!activeTrade) return;
+  const trade = activeTrade;
+  if (!trade || signingTrades.has(trade.tradeId) || ["RELEASED_2_OF_3", "REFUNDED_0_FEE"].includes(trade.state)) return;
+  signingTrades.add(trade.tradeId);
+  try {
+    await settleTrade(trade, mode, () => trade === activeTrade);
+  } finally {
+    signingTrades.delete(trade.tradeId);
+  }
+}
+
+async function settleTrade(activeTrade, mode, isCurrent) {
   if (mode !== "CANCEL_REFUND") {
     const gate = evaluateHoldAndDisputeGate(activeTrade, Math.floor(Date.now() / 1000));
     if (gate.sellerEarlyTrustWarning) {
@@ -3320,7 +3333,7 @@ async function executeEscrowSettlement(mode = null) {
         `Service Fee    : ${fmtXmr12(p.feeAmount || 0)} XMR`,
         `Network Fee    : ${fmtXmr12(p.minerFee)} XMR`
       ].join("\n");
-      $("room-payout").textContent = lines;
+      if (isCurrent()) $("room-payout").textContent = lines;
       if (typeof globalThis.confirm === "function" && !globalThis.confirm(lines)) {
         throw new Error("PAYOUT_REVIEW_CANCELED");
       }
@@ -3443,15 +3456,17 @@ async function executeEscrowSettlement(mode = null) {
       void refreshPeerReputations([nostrIdentityPubHex, activeTrade.counterpartyPubHex].filter(Boolean));
     }
     await journal.saveCheckpoint(activeTrade.tradeId, "CLOSED", activeTrade);
-    renderRoom(activeTrade);
+    if (isCurrent()) renderRoom(activeTrade);
     refreshNudgeBanner();
   } catch (err) {
     alert(err.message);
-    renderRoom(activeTrade);
+    if (isCurrent()) renderRoom(activeTrade);
   }
 }
 
-$("btn-release").onclick = () => { void executeEscrowSettlement(null); };
+$("btn-release").onclick = () => {
+  if (!$("btn-release").classList.contains("hidden")) void executeEscrowSettlement(null);
+};
 $("btn-cancel-refund").onclick = async () => {
   if (!activeTrade) return;
   if (activeTrade.cancelLocked || activeTrade.state === "FIAT_MARKED_SENT") {

@@ -8929,3 +8929,94 @@ test("Trade journal retains the contract across rounds and refuses replayed requ
   assert.equal(journal.mem.get("old").snapshot.keysHex, "1234");
   assert.deepEqual((await journal.loadCheckpoint("old")).snapshot, old);
 });
+
+test("Release control includes the paid buyer and preserves seller and ruling gates", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const block = app.slice(app.indexOf("    const hasWinningRuling"), app.indexOf("\n  }", app.indexOf("    const hasWinningRuling")));
+  function shown(role, state, fundsReceived, disputed = false, coalition = []) {
+    let hidden;
+    runInNewContext(block, {
+      isBuyer: role === 1, isSeller: role === 2, gate: { fundsReceived },
+      rec: { state, ceremony: { roleIndex: role }, disputed, arbiterRuling: { coalition } },
+      $: () => ({ classList: { toggle: (_, hide) => { hidden = hide; } } })
+    });
+    return hidden === false;
+  }
+  assert.equal(shown(1, "FIAT_MARKED_SENT", false), true);
+  assert.equal(shown(1, "DEPOSIT_LOCKED_10_CONFS", false), false);
+  assert.equal(shown(2, "FIAT_MARKED_SENT", false), false);
+  for (const role of [1, 2]) {
+    assert.equal(shown(role, "FIAT_RECEIVED_READY_TO_RELEASE", true), true);
+    assert.equal(shown(role, "DISPUTED", true, true, [1, 3]), role === 1);
+  }
+});
+
+test("Seller follows buyer release retries despite clock skew and old relay rounds", async (t) => {
+  for (const [skew, legacy] of [[-600, false], [600, false], [600, true], [0, false]]) {
+    await t.test(`buyer clock offset ${skew}s, ${legacy ? "legacy" : "current"} sender`, { timeout: 8000 }, async () => {
+      const wasm = fs.readFileSync(path.join(ROOT, "client/monero_2of3.wasm"));
+      const fx = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/fixtures/live_deposit_fixture.json")));
+      const bus = new LocalRelayBus();
+      const parties = await Promise.all([1, 2].map(async (role) => {
+        const { instance } = await WebAssembly.instantiate(wasm, {});
+        const abi = createSignerAbi(instance.exports);
+        const room = new TradeRoomCeremony({ tradeId: "release", role, transport: bus,
+          signer: async (op, p) => abi.call(op, p), roundTimeoutMs: 5000 });
+        await room.initRoomKey();
+        return Object.assign(room, { keysHex: fx.keys[role - 1], depositAddress: fx.depositAddress, depositReady: true });
+      }));
+      const [buyer, seller] = parties;
+      for (const room of parties) room.setPeers(parties.map((p) => ({ role: p.roleIndex, roomPubHex: p.roomPubHex })));
+      const principal = combineLiveInputsHex([fx.inputsHex]).totalAtomic * 2n / 3n / 10000n * 10000n;
+      const plan = { coalition: [1, 2], primaryRecipient: MAINNET_RECIPIENT, secondaryRecipient: fx.depositAddress,
+        secondaryAmount: String(principal / 4n), feeBaseAmount: String(principal), inputsHex: fx.inputsHex, ovkHex: "cd".repeat(32) };
+      const publish = buyer._publishToPeers;
+      const buyerNow = Math.floor(Date.now() / 1000) + skew;
+      let proposals = 0;
+      buyer._publishToPeers = async function(round, payload, attempt, peers) {
+        if (round !== "ESCROW_PROPOSAL") return publish.call(this, round, payload, attempt, peers);
+        ++proposals;
+        const sentAt = buyerNow + (legacy ? proposals : 0);
+        const ck = await conversationKeyFromSigner({ skHex: this.roomSeedHex, peerPubHex: seller.roomPubHex, signer: this.signer });
+        const content = await nip44Encrypt(utf8Bytes(JSON.stringify({
+          kind: KIND_ROOM_RUMOR, trade_id: this.tradeId, role: 1, round, attempt, payload, seq: ++this.seq,
+          ...(legacy ? {} : { sentAt })
+        })), ck);
+        await bus.publish(await signNostrEvent({ skHex: "73".repeat(32), signer: this.signer,
+          event: { kind: KIND_GIFT_WRAP, created_at: sentAt, tags: [["p", seller.roomPubHex]], content } }));
+      };
+      const waitBuyer = buyer._waitFor;
+      buyer._waitFor = function(round, ...args) {
+        if (round === "ESCROW_PREPROCESS" && proposals < 3) throw new Error("interrupted buyer");
+        return waitBuyer.call(this, round, ...args);
+      };
+      if (skew) await assert.rejects(buyer.runEscrowTxCeremony(plan), /interrupted buyer/);
+      const history = bus.log.slice();
+      assert.equal(history.length, skew ? 2 : 0);
+      for (const event of history) await seller._onEnvelope(event);
+      const rounds = [Promise.withResolvers(), Promise.withResolvers()];
+      const waitSeller = seller._waitFor;
+      const sellerAttempts = new Set();
+      seller._waitFor = function(round, roles, attempt, ...args) {
+        if (round === "ESCROW_SHARE" && !sellerAttempts.has(attempt)) {
+          sellerAttempts.add(attempt);
+          rounds[sellerAttempts.size - 1]?.resolve();
+        }
+        return waitSeller.call(this, round, roles, attempt, ...args);
+      };
+      const sellerRun = seller.runEscrowTxCeremony(plan);
+      void sellerRun.catch(() => {});
+      const waitUntilShare = (idx) => Promise.race([rounds[idx].promise, sellerRun]);
+      if (!skew) await assert.rejects(buyer.runEscrowTxCeremony(plan), /interrupted buyer/);
+      await waitUntilShare(0);
+      await assert.rejects(buyer.runEscrowTxCeremony(plan), /interrupted buyer/);
+      await waitUntilShare(1);
+      for (const event of history) await seller._onEnvelope(event);
+      const [a, b] = await Promise.all([sellerRun, buyer.runEscrowTxCeremony(plan)]);
+      assert.equal(sellerAttempts.size, 3);
+      assert.match(a.txidHex, /^[a-f0-9]{64}$/);
+      assert.equal(a.txHex, b.txHex);
+    });
+  }
+});

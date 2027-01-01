@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "files": {
     "_headers": "6764cff5ca778663c3f43238ba0f2dd6994fde4897099a1ca2e63987725311ab",
-    "app.js": "387e36b0fa9abc23c10ea0a4c04f0986b097c9bddab6caa89e59594f5b1e6960",
+    "app.js": "c3b99f51a5df1089a3fbee54d7c2a5f5b0a4208d55c535a53913695d07068e4e",
     "data/rails.json": "6fdc958f92db95bbb97d6b2939776e564485131819fe412abec3ba5772b135c6",
     "i18n/ar.json": "17a44bc9b4c7f942ba0611142731842beeacaf97b0f3c6de7b96dc0412618f79",
     "i18n/bn.json": "a97ee872a0d30b6a8ebadd496ae132313e29db3d8798ce847b409265840b290a",
@@ -55,13 +55,13 @@
     "lib/signer_abi.mjs": "a9c499aa930a3cbfed1f7240c763697a7c062b1dad7d9f6030629847dd830d32",
     "lib/storage_idb.mjs": "6e0612738109ee1c7d433ac6816a2d5781f0286807b8c164840b54b33357a209",
     "lib/trade_chat.mjs": "1370d92d031f06001c2a75b7d248f9750f72aae9f46aa04e43e2478da6eef86f",
-    "lib/trade_room.mjs": "adfdce6c4ff00e49ada97fcc186ca358bd3db4e56b08bc56e7e37456ef1dac23",
+    "lib/trade_room.mjs": "b473f0ffb979dd11097a2a66d62751298ab920d5658064a9bae86c818bbd6668",
     "lib/wasm_signer_runtime.mjs": "54de12e9e03e9cbf96d1e7ca888eeac495844a0e7cc39be17935236f09a1fcd8",
     "lib/watermark.mjs": "e978dd7835934c59ef9dede6932eab1e9a44080980e1209c9f415a3cb22de896",
     "manifest.webmanifest": "9d8b7babcaed03dc5b0b01fad6da7b4d844448e13de81a1a21c014c964a4fc85",
     "monero_2of3.wasm": "9848bab0b9c49a1831cec8cb3f0b607697959c895647de998809e47eba6805ba",
     "styles.css": "457f26c8ee20ac7016008202a74191ba318efd0415a77f88e490ca19aab7a038",
-    "sw.js": "b9838f0c429edb05364316c93e180639d9f21e026df905a21734044f5404f198",
+    "sw.js": "ba15090295c87b5a6942da3c3c0ffcadb862ff31d1c8f104c7ba0c8db8683a08",
     "vault-worker.js": "04deef3670eca7c8f1b8c62317f20e9eb826ccbf2a9b894dcd66e2e9b2543811"
   },
   "siteFiles": {
