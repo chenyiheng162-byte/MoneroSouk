@@ -3951,6 +3951,7 @@ function syncPmMultiCurrencyUI(railVal) {
     chk.type = "checkbox";
     chk.value = code;
     chk.checked = code === activeCur || prevChecked.has(code);
+    chk.disabled = code === activeCur;
     lbl.append(chk, bdiNode(code));
     box.appendChild(lbl);
   }

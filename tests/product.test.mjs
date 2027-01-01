@@ -6513,6 +6513,22 @@ test("Payment service changes clear extra currencies but redraws retain them", a
   assert.deepEqual(saved("Wise"), ["EUR"]);
 });
 
+test("Primary currency stays checked while optional currencies can be edited", async () => {
+  for (const name of ["Wise", "Revolut"]) {
+    const { inputs, show, saved } = await paymentPicker();
+    show(name);
+    const primary = inputs.get("EUR");
+    if (!primary.disabled) primary.checked = false;
+    assert.equal(primary.checked, saved(name).includes("EUR"), name);
+    assert.ok(primary.disabled);
+    assert.ok(!inputs.get("USD").disabled);
+    inputs.get("USD").checked = true;
+    assert.deepEqual(saved(name), ["EUR", "USD"]);
+    inputs.get("USD").checked = false;
+    assert.deepEqual(saved(name), ["EUR"]);
+  }
+});
+
 test("Review drafts and pending submissions stay with their completed trade", async () => {
   const { runInNewContext } = await import("node:vm");
   const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
