@@ -986,6 +986,14 @@ test("15: curated mainnet pools are disjoint, community-only, and USDT rails are
   assert.ok(!usdtRails.some((r) => r.id === "USDT_TON"));
 });
 
+function appBlock(start, end) {
+  const app = fs.readFileSync(path.join(ROOT, "client/app.js"), "utf8");
+  const i = app.indexOf(start);
+  const j = app.indexOf(end, i);
+  assert.ok(i >= 0 && j > i);
+  return app.slice(i, j);
+}
+
 function jsonResponse(obj) {
   return { ok: true, status: 200, json: async () => obj };
 }
@@ -6941,6 +6949,8 @@ test("71: Issue #37 money fixes (wallet edit & publish snapshot, currency-scoped
     assert.equal(prop.fiatAmount, takerJitter.exactAmountToSend);
 
     const makerTrades = new Map();
+    const seen = new Set();
+    const makerJournal = new CrashSafeJournal();
     const handleMaker = runInNewContext(
       part("function signedAtForAccountHash(", "const isOnionHost =") +
       part("async function handleIncomingMakerProposal(", "async function handleWatchedRoomPacket(") +
@@ -6952,7 +6962,7 @@ test("71: Issue #37 money fixes (wallet edit & publish snapshot, currency-scoped
         settledTradesCount: 5,
         firstTradeSettledAt: 1_700_000_000,
         openTrades: makerTrades,
-        seenProposalTradeIds: new Set(),
+        seenProposalTradeIds: seen,
         proposalSenderCounts: new Map(),
         arbiterDeskMod: deskMod,
         ceremonySigner: signer,
@@ -6971,7 +6981,7 @@ test("71: Issue #37 money fixes (wallet edit & publish snapshot, currency-scoped
         deriveTwoKeyIdentitySplit: () => ({ ephemeralTradeRoomSeedHex: "64".repeat(32) }),
         formatAnonNym: () => ({ humanName: "Peer 71" }),
         refreshPeerReputations: async () => {},
-        journal: { clearTrade: async () => {}, saveCheckpoint: async () => {} },
+        journal: makerJournal,
         syncBackgroundWatcher: async () => {},
         updateNavBadges: () => {},
         renderMyTradesList: () => {},
@@ -6983,6 +6993,14 @@ test("71: Issue #37 money fixes (wallet edit & publish snapshot, currency-scoped
     await handleMaker(prop);
     const makerRec = makerTrades.get(tradeId);
     assert.ok(makerRec, "maker accepted valid proposal within 2% oracle drift");
+    await makerJournal.saveCheckpoint(tradeId, "DEPOSIT_LOCKED_10_CONFS", {
+      ...makerRec, ceremony: { ...makerRec.ceremony, keysHex: "abcd" }
+    });
+    makerTrades.clear();
+    seen.clear();
+    await handleMaker(prop);
+    assert.equal(makerTrades.size, 0);
+    assert.equal((await makerJournal.loadCheckpoint(tradeId)).snapshot.ceremony.keysHex, "abcd");
     assert.equal(makerRec.jitter.exactAmountToSend, takerJitter.exactAmountToSend, "buyer and seller exactAmountToSend match identically");
     assert.equal(makerRec.protocolBucketPayload.accountDetails, eurWise.accountDetails, "maker attached EUR Wise account, not newer USD Wise account");
   }
@@ -8812,3 +8830,102 @@ test("81: Batch 11 live-trading UX, Issue #40 fixes & Monerostar beta.6 cleanups
   assert.equal(makerDesk.MAX_CREDITED_VOLUME_ATOMIC, 1_000_000n * 1_000_000_000_000n);
 });
 
+
+test("Maker acceptance resends the persisted contract after a refresh", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const desk = await import("../client/lib/arbiter_desk.mjs");
+  const abi = await (await import("../client/lib/wasm_signer_runtime.mjs")).ensureSignerAbi();
+  const signer = async (op, data) => abi.call(op, data);
+  const identity = (skHex) => ({
+    signer, nostrPubHex: abi.call("SECP_XONLY_PUB", { skHex }).pubHex,
+    signDigest: async (msgHex) => abi.call("BIP340_SIGN", { skHex, msgHex, auxHex: "71".repeat(32) }).sigHex
+  });
+  const buyer = identity("11".repeat(32)), seller = identity("22".repeat(32));
+  const common = { tradeId: "accept-reload", offerEventId: "offer", arbiterPubHex: identity("33".repeat(32)).nostrPubHex,
+    receiveAddress: MAINNET_RECIPIENT, principalPiconero: "100000000000", winMins: 60, depositBps: 1500 };
+  const taker = { ...common, roleIndex: 1 };
+  const pendingProposal = await desk.buildContractProposal({ activeTrade: taker, ...buyer });
+  const journal = new CrashSafeJournal();
+  const button = {};
+  const errors = [];
+  let setupCalls = 0;
+  const click = async (activeTrade, publish) => {
+    runInNewContext(appBlock('$("btn-accept-trade").onclick', '$("btn-decline-trade").onclick'), {
+      activeTrade, $: () => button, versionGateHalted: false, tr: (_, fallback) => fallback,
+      BLOCKED_DONATION_ADDRESS: "", rememberWallet() {}, ceremonySigner: signer,
+      nostrIdentityPubHex: seller.nostrPubHex, signWorkerDigest: seller.signDigest, relayList: () => [],
+      arbiterDeskMod: { ...desk, completeAndRunLiveDkg: (args) => { setupCalls++; return desk.completeAndRunLiveDkg(args); } },
+      journal, syncBackgroundWatcher() {}, ROLE_INDEX: { BUYER: 1 }, bestBucketForOffer: () => null,
+      backgroundWatcher: { client: { publish } }, updateNavBadges() {}, renderRoom() {}, alert: msg => errors.push(msg)
+    });
+    await button.onclick();
+  };
+  const rec = { ...common, roleIndex: 2, pendingProposal, awaitingMakerAccept: true, state: "AWAITING_MAKER_DECISION" };
+  await click(rec, async () => { throw new Error("interrupted before sending"); });
+  const saved = (await journal.loadCheckpoint(rec.tradeId)).snapshot;
+  assert.equal(saved.awaitingMakerAccept, true);
+  assert.equal(saved.ceremony?.keysHex, undefined);
+  assert.ok(saved.outboundPacket.signatures.seller);
+
+  const replies = [];
+  const publish = async (ev) => {
+    assert.equal(await verifyNostrEvent(ev, signer), true);
+    const key = await conversationKeyFromSigner({ skHex: taker.localRoomSeedHex, peerPubHex: ev.pubkey, signer });
+    replies.push(JSON.parse(await nip44Decrypt(ev.content, key)));
+  };
+  await click(structuredClone(saved), publish);
+
+  // The response can also be on its way when the reload happens. A completed
+  // ceremony may coexist with a pending reply checkpoint.
+  const funded = { ...saved, state: "DEPOSIT_LOCKED_10_CONFS", depositTxid: "deposit", dkgCompletedAtUnix: 500, depositDeadlineUnix: 1000,
+    ceremony: { roleIndex: 2, depositReady: true, keysHex: "abcd" } };
+  await journal.saveCheckpoint(rec.tradeId, funded.state, funded);
+  await click((await journal.loadCheckpoint(rec.tradeId)).snapshot, publish);
+  assert.deepEqual(errors, ["interrupted before sending"]);
+  assert.deepEqual(replies, [0, 1].map(() => ({ ...saved.outboundPacket, accepterBucketPayload: null })));
+  assert.equal(setupCalls, 1);
+  const restored = (await journal.loadCheckpoint(rec.tradeId)).snapshot;
+  assert.equal(restored.awaitingMakerAccept, false);
+  assert.equal(restored.pendingProposal, null);
+  assert.equal(restored.state, funded.state);
+  assert.equal(restored.depositTxid, funded.depositTxid);
+  assert.equal(restored.depositDeadlineUnix, funded.depositDeadlineUnix);
+  assert.equal(restored.ceremony.keysHex, funded.ceremony.keysHex);
+});
+
+test("Trade journal retains the contract across rounds and refuses replayed requests", async () => {
+  const journal = new CrashSafeJournal();
+  const tradeId = "active";
+  const trade = {
+    tradeId, state: "FIAT_MARKED_SENT", contract: { tradeId }, contractSignatures: { buyer: "a", seller: "b" },
+    depositInputsHex: "ab", ceremony: { roleIndex: 1, peers: [], depositReady: true },
+    _dkgRunning: true, _unsubRuling() {}
+  };
+  await journal.saveCheckpoint(tradeId, trade.state, trade);
+  const room = new TradeRoomCeremony({ tradeId, role: 1, journal });
+  Object.assign(room, { state: "ESCROW_SHARE", keysHex: "abcd", depositReady: true, roomSeedHex: "11".repeat(32) });
+  await room._persist("ROUND_ESCROW_SHARE");
+  const [entry] = await journal.listActiveTrades();
+  const restored = entry.snapshot;
+  assert.equal(restored.tradeId, tradeId);
+  assert.equal(restored.state, trade.state);
+  assert.deepEqual(restored.contract, trade.contract);
+  assert.deepEqual(restored.contractSignatures, trade.contractSignatures);
+  assert.equal(restored.depositInputsHex, "ab");
+  assert.equal(restored.ceremony.keysHex, "abcd");
+  assert.equal(restored.ceremony.state, "ESCROW_SHARE");
+  assert.equal(restored._dkgRunning, undefined);
+  assert.equal(restored._unsubRuling, undefined);
+  const step = "AWAITING_MAKER_DECISION";
+  assert.equal(await journal.saveCheckpoint(tradeId, step, { tradeId, state: step }, { createOnly: true }), null);
+  assert.deepEqual(await journal.loadCheckpoint(tradeId), entry);
+  journal.mem.set("old", { tradeId: "old", currentStep: "ROUND_ESCROW_SHARE", history: [],
+    snapshot: { role: "SELLER", keysHex: "1234", roomSeedHex: "ef", state: "ESCROW_SHARE" } });
+  const old = (await journal.listActiveTrades()).find((e) => e.tradeId === "old").snapshot;
+  assert.equal(old.tradeId, "old");
+  assert.equal(old.ceremony.keysHex, "1234");
+  assert.equal(old.recoveryOnly, true);
+  assert.equal(await journal.saveCheckpoint("old", step, { tradeId: "old" }, { createOnly: true }), null);
+  assert.equal(journal.mem.get("old").snapshot.keysHex, "1234");
+  assert.deepEqual((await journal.loadCheckpoint("old")).snapshot, old);
+});

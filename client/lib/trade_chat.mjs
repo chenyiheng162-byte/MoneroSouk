@@ -548,7 +548,7 @@ export class MultiRoomTradeWatcher {
     return this.client;
   }
 
-  async sync({ relays = [], identityPubHex = "", trades = new Map() } = {}) {
+  async sync({ relays = [], identityPubHex = "", trades = new Map(), refreshTradeId = null } = {}) {
     const client = this.ensureTransport(relays);
     if (!client) return;
 
@@ -585,7 +585,7 @@ export class MultiRoomTradeWatcher {
       const roomPub = rec.localRoomPubHex.toLowerCase();
       activeTradeIds.add(rec.tradeId);
       const existing = this.roomSubs.get(rec.tradeId);
-      if (existing && existing.roomPub === roomPub) {
+      if (existing && existing.roomPub === roomPub && rec.tradeId !== refreshTradeId) {
         existing.rec = rec;
         continue;
       }

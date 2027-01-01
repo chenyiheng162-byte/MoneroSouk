@@ -425,18 +425,25 @@ export class TradeRoomCeremony {
   async _persist(step) {
     if (!this.journal) return;
     await this.journal.saveCheckpoint(this.tradeId, step, {
-      state: this.state,
-      role: this.role,
-      groupPubHex: this.groupPubHex,
-      keysHex: this.keysHex,
-      viewScalarHex: this.viewScalarHex,
-      depositAddress: this.depositAddress,
-      pinsHex: this.pinsHex,
-      idPubHex: this.idPubHex,
-      idPrivHex: this.idPrivHex,
-      roomSeedHex: this.roomSeedHex,
-      roomPubHex: this.roomPubHex
-    });
+      tradeId: this.tradeId,
+      localRoomSeedHex: this.roomSeedHex,
+      ceremony: {
+        state: this.state,
+        role: this.role,
+        roleIndex: this.roleIndex,
+        peers: this.peers,
+        groupPubHex: this.groupPubHex,
+        keysHex: this.keysHex,
+        viewScalarHex: this.viewScalarHex,
+        depositAddress: this.depositAddress,
+        depositReady: this.depositReady,
+        pinsHex: this.pinsHex,
+        idPubHex: this.idPubHex,
+        idPrivHex: this.idPrivHex,
+        roomPubHex: this.roomPubHex,
+        contractDigestHex: this.contractDigestHex
+      }
+    }, { round: true });
   }
   async runDkg() {
     this.attach();

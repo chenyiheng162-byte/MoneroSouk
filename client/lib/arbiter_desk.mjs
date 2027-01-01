@@ -795,6 +795,7 @@ export async function completeAndRunLiveDkg({
   activeTrade.contractSignatures = signatures;
   activeTrade.contractDigestHex = verified.digestHex;
   activeTrade.outboundPacket = { format: CONTRACT_SIGNED_FORMAT, contract: verified.contract, signatures };
+  if (journal) await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
   if (typeof onContractAccepted === "function") { try { onContractAccepted(activeTrade); } catch (_) {} }
 
   if (!transport && !relays.length) throw new Error("NO_RELAYS_CONFIGURED");

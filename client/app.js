@@ -185,6 +185,7 @@ let makerDeskMod = null;
 
 // Concurrent Active Trades State (supports Buy + Sell arbitrage & multiple trades)
 const openTrades = new Map();
+const incompleteTrades = new Set();
 let activeTrade = null;
 const reviewDrafts = new Map();
 
@@ -1934,20 +1935,17 @@ $("btn-start").onclick = async () => {
     rec.requestExpiresAtUnix = nowCreated + Math.max(5, Number(rec.takerCommitWindowMins || 60)) * 60;
     rec.peerLegacyOffer = Number(selectedOffer.protocolVersion || 1) < 2;
 
+    if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
+    const proposal = await arbiterDeskMod.buildContractProposal({
+      activeTrade: rec,
+      nostrPubHex: nostrIdentityPubHex,
+      signer: ceremonySigner,
+      signDigest: signWorkerDigest
+    });
+    if (!await journal.saveCheckpoint(tradeId, rec.state, rec, { createOnly: true })) throw new Error("TRADE_ALREADY_EXISTS");
     activeTrade = rec;
     openTrades.set(tradeId, rec);
     updateNavBadges();
-
-    let proposal = null;
-    try {
-      if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
-      proposal = await arbiterDeskMod.buildContractProposal({
-        activeTrade: rec,
-        nostrPubHex: nostrIdentityPubHex,
-        signer: ceremonySigner,
-        signDigest: signWorkerDigest
-      });
-    } catch (_) {}
 
     await syncBackgroundWatcher();
     if (proposal && /^[0-9a-f]{64}$/i.test(rec.counterpartyPubHex)) {
@@ -2610,7 +2608,12 @@ function renderMyTradesList() {
   const box = $("my-trades-list");
   if (!box) return;
   box.textContent = "";
-  if (!openTrades.size) {
+  for (const id of incompleteTrades) {
+    const note = document.createElement("p");
+    note.append(bdiNode(id), " Incomplete trade record. Keep this browser data. Do not fund a new address.");
+    box.appendChild(note);
+  }
+  if (!openTrades.size && !incompleteTrades.size) {
     const p = document.createElement("p");
     p.className = "sub";
     p.textContent = tr("trades_empty", "You have no open trades.");
@@ -2828,6 +2831,7 @@ function renderRoom(rec) {
     void journal.saveCheckpoint(rec.tradeId, rec.state, rec);
   }
   $("room-maker-decision")?.classList.toggle("hidden", !Boolean(rec.awaitingMakerAccept && rec.pendingProposal));
+  $("btn-decline-trade")?.classList.toggle("hidden", Boolean(rec.ceremony?.keysHex));
   $("btn-cancel-match")?.classList.toggle("hidden", Boolean(dkgDone || (rec.awaitingMakerAccept && rec.pendingProposal)));
   if (rec.outboundPacket) {
     $("out-handshake").textContent = JSON.stringify(rec.outboundPacket, null, 2);
@@ -2933,52 +2937,55 @@ $("btn-toggle-chat").onclick = () => {
 };
 
 $("btn-accept-trade").onclick = async () => {
+  const rec = activeTrade;
+  const button = $("btn-accept-trade");
+  if (!rec?.pendingProposal || button.disabled) return;
+  button.disabled = true;
   try {
     if (versionGateHalted) throw new Error(versionGateAlert || tr("ver_update_req", "Update required before starting new trades."));
-    if (!activeTrade || !activeTrade.pendingProposal) return;
-    let addr = String(activeTrade.receiveAddress || "").trim() || (loadSavedWallets()[0]?.address || "");
-    if (!addr) {
-      addr = String(globalThis.prompt("Enter your mainnet Monero wallet address (4... or 8...):") || "").trim();
-    }
-    const chk = await ceremonySigner("VALIDATE_ADDRESS", { net: 0, address: addr });
-    if (!addr || addr === BLOCKED_DONATION_ADDRESS || !chk?.valid) {
-      throw new Error("Valid mainnet Monero address required to accept trade.");
-    }
-    activeTrade.receiveAddress = addr;
-    rememberWallet(addr);
-
     if (!arbiterDeskMod) arbiterDeskMod = await import("./lib/arbiter_desk.mjs");
-    const proposalSnap = activeTrade.pendingProposal;
-    const initiatorRoomPub = proposalSnap?.initiatorRoomPubHex || "";
-    activeTrade.awaitingMakerAccept = false;
-    activeTrade.chatPanelCollapsed = false;
-    activeTrade.updatedAtUnix = Math.floor(Date.now() / 1000);
-    activeTrade.state = "AWAITING_ONCHAIN_DEPOSIT";
-    activeTrade.banner = tr("room_deriving_escrow", "Accepted. Deriving 2-of-3 escrow address...");
-    const res = await arbiterDeskMod.completeAndRunLiveDkg({
-      activeTrade,
-      packet: proposalSnap,
-      nostrPubHex: nostrIdentityPubHex,
-      signDigest: signWorkerDigest,
-      signer: ceremonySigner,
-      relays: relayList(),
-      journal
-    });
-    activeTrade.pendingProposal = null;
-    await syncBackgroundWatcher();
-    if (!activeTrade.protocolBucketPayload) {
-      const bktNow = bestBucketForOffer(
-        activeTrade.code,
-        activeTrade.rail?.name,
-        Boolean(activeTrade.isCustomRail),
-        activeTrade.ceremony?.roleIndex === ROLE_INDEX.BUYER ? "BUYER" : "SELLER"
-      );
-      if (bktNow) activeTrade.protocolBucketPayload = buildProtocolPaymentPayload({ bucket: bktNow, currency: activeTrade.code });
+    if (rec.outboundPacket?.format !== arbiterDeskMod.CONTRACT_SIGNED_FORMAT) {
+      let addr = String(rec.receiveAddress || "").trim() || (loadSavedWallets()[0]?.address || "");
+      if (!addr) {
+        addr = String(globalThis.prompt("Enter your mainnet Monero wallet address (4... or 8...):") || "").trim();
+      }
+      const chk = await ceremonySigner("VALIDATE_ADDRESS", { net: 0, address: addr });
+      if (!addr || addr === BLOCKED_DONATION_ADDRESS || !chk?.valid) {
+        throw new Error("Valid mainnet Monero address required to accept trade.");
+      }
+      rec.receiveAddress = addr;
+      rememberWallet(addr);
+      rec.chatPanelCollapsed = false;
+      rec.updatedAtUnix = Math.floor(Date.now() / 1000);
+      rec.state = "AWAITING_ONCHAIN_DEPOSIT";
+      rec.banner = tr("room_deriving_escrow", "Accepted. Deriving 2-of-3 escrow address...");
+      await arbiterDeskMod.completeAndRunLiveDkg({
+        activeTrade: rec,
+        packet: rec.pendingProposal,
+        nostrPubHex: nostrIdentityPubHex,
+        signDigest: signWorkerDigest,
+        signer: ceremonySigner,
+        relays: relayList(),
+        journal
+      });
     }
-    if (res.packet && initiatorRoomPub) {
+    if (!rec.protocolBucketPayload) {
+      const bktNow = bestBucketForOffer(
+        rec.code,
+        rec.rail?.name,
+        Boolean(rec.isCustomRail),
+        rec.ceremony?.roleIndex === ROLE_INDEX.BUYER ? "BUYER" : "SELLER"
+      );
+      if (bktNow) rec.protocolBucketPayload = buildProtocolPaymentPayload({ bucket: bktNow, currency: rec.code });
+    }
+    await journal.saveCheckpoint(rec.tradeId, rec.state, { ...rec, awaitingMakerAccept: true });
+    rec.awaitingMakerAccept = false;
+    await syncBackgroundWatcher(rec.tradeId);
+    const initiatorRoomPub = rec.pendingProposal.initiatorRoomPubHex;
+    if (initiatorRoomPub) {
       const replyPayload = {
-        ...res.packet,
-        accepterBucketPayload: activeTrade.protocolBucketPayload || null
+        ...rec.outboundPacket,
+        accepterBucketPayload: rec.protocolBucketPayload || null
       };
       const giftEv = await arbiterDeskMod.wrapGiftPacket({
         payload: replyPayload,
@@ -2992,21 +2999,24 @@ $("btn-accept-trade").onclick = async () => {
         if (!backgroundWatcher?.client) client.close();
       }
     }
-    if (activeTrade.ceremony?.depositReady && !activeTrade.dkgCompletedAtUnix) {
-      activeTrade.dkgCompletedAtUnix = Math.floor(Date.now() / 1000);
-      activeTrade.depositDeadlineUnix = activeTrade.dkgCompletedAtUnix + Math.max(15, Number(activeTrade.takerCommitWindowMins || 60)) * 60;
+    rec.pendingProposal = null;
+    if (rec.ceremony?.depositReady && !rec.dkgCompletedAtUnix) {
+      rec.dkgCompletedAtUnix = Math.floor(Date.now() / 1000);
+      rec.depositDeadlineUnix = rec.dkgCompletedAtUnix + Math.max(15, Number(rec.takerCommitWindowMins || 60)) * 60;
     }
-    await journal.saveCheckpoint(activeTrade.tradeId, activeTrade.state, activeTrade);
+    await journal.saveCheckpoint(rec.tradeId, rec.state, rec);
     updateNavBadges();
-    renderRoom(activeTrade);
   } catch (err) {
+    if (rec.pendingProposal) rec.awaitingMakerAccept = true;
     alert(err.message);
-    renderRoom(activeTrade);
+  } finally {
+    button.disabled = false;
+    if (activeTrade === rec) renderRoom(rec);
   }
 };
 
 $("btn-decline-trade").onclick = async () => {
-  if (!activeTrade) return;
+  if (!activeTrade || activeTrade._dkgRunning || activeTrade.ceremony?.keysHex || $("btn-accept-trade").disabled) return;
   const tid = activeTrade.tradeId;
   const prop = activeTrade.pendingProposal;
   if (prop?.initiatorRoomPubHex) {
@@ -4498,7 +4508,7 @@ function populateStaticCurrencySelects() {
 async function handleIncomingMakerProposal(packet) {
   if (packet && packet.format === "monerosouk-trade-decline-v1" && packet.tradeId) {
     const existing = openTrades.get(String(packet.tradeId));
-    if (existing && existing.awaitingMakerAccept && /^[0-9a-f]{128}$/i.test(String(packet.sigHex || ""))) {
+    if (existing?.awaitingMakerAccept && !existing.ceremony?.keysHex && /^[0-9a-f]{128}$/i.test(String(packet.sigHex || ""))) {
       const bodyStr = JSON.stringify({ format: "monerosouk-trade-decline-v1", tradeId: existing.tradeId, declinedAt: Number(packet.declinedAt || 0) });
       const digestBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bodyStr));
       const ok = await ceremonySigner("BIP340_VERIFY", {
@@ -4737,6 +4747,7 @@ async function handleIncomingMakerProposal(packet) {
     }
   };
 
+  if (await journal.loadCheckpoint(tid)) return;
   const nowCommitSec = Math.floor(Date.now() / 1000);
   const pendingPropIds = [];
   for (const [k, existing] of openTrades.entries()) {
@@ -4761,13 +4772,13 @@ async function handleIncomingMakerProposal(packet) {
     if (idx >= 0) pendingPropIds.splice(idx, 1);
   }
   if (openTrades.has(tid) || seenProposalTradeIds.has(tid) || pendingPropIds.length >= 12 || openTrades.size >= 24) return;
+  if (!await journal.saveCheckpoint(tid, rec.state, rec, { createOnly: true })) return;
   if (seenProposalTradeIds.size >= 512) {
     const oldestTid = seenProposalTradeIds.values().next().value;
     if (oldestTid !== undefined) seenProposalTradeIds.delete(oldestTid);
   }
   seenProposalTradeIds.add(tid);
   openTrades.set(tid, rec);
-  await journal.saveCheckpoint(tid, rec.state, rec);
   await syncBackgroundWatcher();
   updateNavBadges();
   if (!$("view-my-trades")?.classList.contains("hidden")) renderMyTradesList();
@@ -4889,7 +4900,7 @@ async function handleWatchedRoomPacket(rec, msg, ev) {
   }
 }
 
-async function syncBackgroundWatcher() {
+async function syncBackgroundWatcher(refreshTradeId = null) {
   try {
     if (!tradeChatMod) tradeChatMod = await import("./lib/trade_chat.mjs");
     if (!backgroundWatcher) {
@@ -4921,7 +4932,8 @@ async function syncBackgroundWatcher() {
     await backgroundWatcher.sync({
       relays: relayList(),
       identityPubHex: nostrIdentityPubHex || "",
-      trades: openTrades
+      trades: openTrades,
+      refreshTradeId
     });
   } catch (_) {}
 }
@@ -5030,8 +5042,13 @@ async function bootApp() {
   for (const entry of recoverable) {
     const snap = entry?.snapshot;
     if (!snap || !snap.tradeId) continue;
+    if (snap.recoveryOnly || (snap.ceremony?.keysHex && !snap.ceremony.depositReady)) {
+      incompleteTrades.add(snap.tradeId);
+      continue;
+    }
+    delete snap._dkgRunning;
     if (snap.state === "RELEASED_2_OF_3" || snap.state === "REFUNDED_0_FEE") continue;
-    if ((snap.awaitingMakerAccept || snap.state === "AWAITING_MAKER_DECISION") && nowBootSec > Number(snap.requestExpiresAtUnix || (Number(snap.createdAtUnix || 0) + 3600))) {
+    if (!snap.ceremony?.keysHex && (snap.awaitingMakerAccept || snap.state === "AWAITING_MAKER_DECISION") && nowBootSec > Number(snap.requestExpiresAtUnix || (Number(snap.createdAtUnix || 0) + 3600))) {
       await journal.clearTrade(snap.tradeId);
       continue;
     }
@@ -5044,7 +5061,7 @@ async function bootApp() {
       || snap.state === "DECLINED_BY_MAKER"
       || snap.awaitingMakerAccept
     );
-    if (isUnfunded && lastActSec > 0 && nowBootSec - lastActSec > OFFER_MAX_LIFESPAN_SEC) {
+    if (!snap.ceremony?.keysHex && isUnfunded && lastActSec > 0 && nowBootSec - lastActSec > OFFER_MAX_LIFESPAN_SEC) {
       await journal.clearTrade(snap.tradeId);
       continue;
     }
